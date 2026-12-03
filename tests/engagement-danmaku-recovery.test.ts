@@ -20,7 +20,7 @@ test("链接追踪标识不进入正文或评论提示词", () => {
   assert.doesNotMatch(prompt, /BV1xx411c7mD|7123456789012345678|1234567890|douyin\.com/);
 });
 
-test("评论批次提示词要求按真实样本混合短中长", () => {
+test("评论批次保留样本长度分布，按内容决定长短", () => {
   const prompt = buildCommentBatchPrompt({
     source: { id: "fixture", title: "折叠手机", content: "屏幕展开更大，价格也更高。" },
     relatedResearch: {
@@ -38,16 +38,15 @@ test("评论批次提示词要求按真实样本混合短中长", () => {
     usedComments: []
   });
   assert.match(prompt, /短评.*10%.*中评.*60%.*长评.*30%/);
-  assert.match(prompt, /至少包含.*36 字以上/);
-  assert.match(prompt, /12 字以内/);
+  assert.doesNotMatch(prompt, /至少包含|new 最多/);
 });
 
-test("少量评论仍混合长短，单条补写不要求凑一组，缺少样本不虚报分布", () => {
+test("少量和单条补写均沿用已有评论，缺少样本不虚报分布", () => {
   for (const requestedCount of [1, 2, 5]) {
     const prompt = buildCommentBatchPrompt({ source: { id: "fixture", title: "折叠手机", content: "屏幕展开更大。" }, relatedResearch: null, platform: "bilibili", requestedCount, usedComments: ["先看价格"] });
     assert.doesNotMatch(prompt, /真实样本长度分布/);
-    if (requestedCount > 1) assert.match(prompt, /至少包含 1 条 12 字以内.*1 条 36 字以上/);
-    else assert.doesNotMatch(prompt, /至少包含|本批不要把所有评论/);
+    assert.doesNotMatch(prompt, /至少包含/);
+    assert.match(prompt, /<已生成评论>\s*\["先看价格"\]/);
   }
 });
 

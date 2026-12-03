@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { ModuleLink } from "@/components/ModuleLink";
 import { usePathname } from "next/navigation";
 import { LibraryBig, Layers2, Flame, Home, Menu, PenLine, Sword } from "lucide-react";
 import { navPrefetch, useNavIntent } from "./useNavIntent";
@@ -28,7 +28,7 @@ export function MobileAppChrome({ appMode }: { appMode: AppMode }) {
   return (
     <>
       <header className="mobile-top-bar">
-        <Link className="mobile-top-brand" href="/mobile" prefetch={navPrefetch} {...linkProps("/mobile")}>
+        <ModuleLink className="mobile-top-brand" href="/mobile" prefetch={navPrefetch} {...linkProps("/mobile")}>
           <span className="mobile-top-mark" aria-hidden="true">
             <Layers2 className="mobile-top-mark-default" size={21} strokeWidth={1.75} />
             <Sword className="mobile-top-mark-shinigami" size={19} strokeWidth={2} />
@@ -41,10 +41,10 @@ export function MobileAppChrome({ appMode }: { appMode: AppMode }) {
             <strong>BLEACH</strong>
             <small>SOUL SOCIETY</small>
           </span>
-        </Link>
+        </ModuleLink>
         <div className="mobile-top-actions">
           <SkinToggle compact />
-          <Link
+          <ModuleLink
             className={`remote-status-chip ${remote.connection}`}
             href="/mobile/more#service-status"
             prefetch={navPrefetch} {...linkProps("/mobile/more")}
@@ -52,7 +52,7 @@ export function MobileAppChrome({ appMode }: { appMode: AppMode }) {
           >
             <span aria-hidden="true" />
             {connectionLabel(remote.connection)}
-          </Link>
+          </ModuleLink>
           <TaskCenter variant="mobile" />
         </div>
       </header>
@@ -61,7 +61,7 @@ export function MobileAppChrome({ appMode }: { appMode: AppMode }) {
           const active = isActiveItem(pathname, item);
           const Icon = item.icon;
           return (
-            <Link
+            <ModuleLink
               aria-current={active ? "page" : undefined}
               className={`mobile-tab-link ${active ? "active" : ""}`}
               href={item.href}
@@ -72,7 +72,7 @@ export function MobileAppChrome({ appMode }: { appMode: AppMode }) {
                 <Icon aria-hidden="true" size={21} strokeWidth={1.75} />
                 <span>{item.label}</span>
               </>
-            </Link>
+            </ModuleLink>
           );
         })}
       </nav>

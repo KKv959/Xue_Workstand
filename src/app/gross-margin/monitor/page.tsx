@@ -70,7 +70,7 @@ function GrossMarginMonitorPageContent() {
   const [library, setLibrary] = useState<GrossMarginLibrary | null>(null);
   useGrossMarginAccountRefresh(library, setLibrary);
   const [loading, setLoading] = useState(true);
-  const projects = useGrossMarginProjects(!loading);
+  const projects = useGrossMarginProjects();
   const [busy, setBusy] = useState("");
   const [now, setNow] = useState(() => Date.now());
 

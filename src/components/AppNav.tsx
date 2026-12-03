@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { ModuleLink } from "@/components/ModuleLink";
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
@@ -155,7 +155,7 @@ export function AppNav({ appMode }: { appMode: AppMode }) {
   return (
     <aside className="sidebar">
       {showRouteBusy ? <span className="route-progress" aria-hidden="true" /> : null}
-      <Link
+      <ModuleLink
         href={brandHref}
         prefetch={navPrefetch}
         className="brand"
@@ -178,7 +178,7 @@ export function AppNav({ appMode }: { appMode: AppMode }) {
           <strong>BLEACH</strong>
           <small>死神 · SOUL SOCIETY</small>
         </span>
-      </Link>
+      </ModuleLink>
       <nav className="nav-list" aria-label="主导航">
         <NavigationPreferences items={visibleNavItems} hidden={navigation.hidden} error={navigation.error} ready={navigation.ready} onSave={navigation.save} />
         {visibleNavGroups.map((group) => {
@@ -195,7 +195,7 @@ export function AppNav({ appMode }: { appMode: AppMode }) {
                   const Icon = item.icon;
                   return (
                     <div className="nav-group" key={item.href}>
-                      <Link
+                      <ModuleLink
                         href={item.href}
                         prefetch={navPrefetch}
                         className={`nav-link ${active ? "active" : ""} ${pending ? "pending" : ""}`}
@@ -212,7 +212,7 @@ export function AppNav({ appMode }: { appMode: AppMode }) {
                         </span>
                         <span>{item.label}</span>
                         <span className="nav-soul-mark" aria-hidden="true">魂</span>
-                      </Link>
+                      </ModuleLink>
                     </div>
                   );
                 })}
@@ -226,7 +226,7 @@ export function AppNav({ appMode }: { appMode: AppMode }) {
         <TaskCenter />
         {!grossMarginMode ? <ServiceModeControl /> : null}
         {!grossMarginMode && !navigation.hidden.includes("/ai-settings") ? (
-          <Link
+          <ModuleLink
             href="/ai-settings"
             prefetch={navPrefetch}
             className={`btn ghost nav-link sidebar-settings ${activeHref === "/ai-settings" ? "active" : ""} ${pendingHref === "/ai-settings" && activeHref !== "/ai-settings" ? "pending" : ""}`}
@@ -241,7 +241,7 @@ export function AppNav({ appMode }: { appMode: AppMode }) {
           >
             <Settings2 size={18} strokeWidth={1.75} aria-hidden="true" />
             <span>AI 模型配置</span>
-          </Link>
+          </ModuleLink>
         ) : null}
       </div>
     </aside>

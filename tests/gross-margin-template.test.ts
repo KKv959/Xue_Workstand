@@ -18,6 +18,16 @@ test("未使用日期字段的已有模板保持原样", () => {
     "申请日期：\n账号：测试账号");
 });
 
+test("B站旧模板的播放单价转为动态字段并保留其他文案", () => {
+  const content = "当前播放量（150/万）：{{currentPlayValue}}\n播放量（150/万）：{{playValue}}\n备注：预算按150/万";
+  const migrated = content.replace("播放量（150/万）：{{playValue}}", "播放量（{{playUnitPrice}}）：{{playValue}}");
+  assert.equal(validateGrossMarginReviewTemplate(content, "bilibili"), migrated);
+  assert.equal(validateGrossMarginReviewTemplate(migrated, "bilibili"), migrated);
+  assert.equal(validateGrossMarginReviewTemplate(content, "douyin"), content);
+  assert.equal(renderGrossMarginReviewTemplate(content, { playUnitPrice: "172.5/万", playValue: "2W" }, "bilibili"),
+    "当前播放量（150/万）：\n播放量（172.5/万）：2W\n备注：预算按150/万");
+});
+
 test("项目字段可插入、预览，已有空项目行自动填入且固定文案保持原样", () => {
   assert.ok(grossMarginReviewTemplateVariables.some(({ name, label }) => name === "projectName" && label === "项目"));
   for (const platform of ["douyin", "bilibili"] as const) {

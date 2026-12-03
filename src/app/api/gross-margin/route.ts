@@ -73,6 +73,7 @@ const mutationSchema = z.discriminatedUnion("action", [
     platform: platformSchema,
     accountName: z.string().trim().optional(),
     projectName: z.string().trim().optional(),
+    maintenanceProjectName: z.string().trim().optional(),
     projectOrderId: z.string().trim().min(1, "请选择维护项目").optional(),
     videoUrl: z.string().trim().min(1, "请填写视频链接"),
     sourceText: z.string().min(1, "监控记录缺少维护目标文案"),
@@ -245,7 +246,9 @@ async function saveMonitorRecordFromInput(input: z.infer<typeof mutationSchema> 
     platform,
     accountName,
     projectName: input.projectName,
-    maintenanceProject: order ? { orderId: order.id, name: order.projectName } : undefined,
+    maintenanceProject: input.maintenanceProjectName
+      ? { orderId: `custom-${shortHash(`${platform}:${accountName}:${input.maintenanceProjectName}`)}`, name: input.maintenanceProjectName }
+      : order ? { orderId: order.id, name: order.projectName } : undefined,
     videoUrl,
     videoKey,
     sourceText: input.sourceText,

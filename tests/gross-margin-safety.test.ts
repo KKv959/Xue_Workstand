@@ -22,29 +22,9 @@ import type { GrossMarginMonitorRecord, GrossMarginPriceTable } from "../src/lib
 
 const timestamp = "2026-01-01T00:00:00.000Z";
 
-test("切换手动项目保留原档位价格，带入当前项目名并清空返点和折后价格", () => {
+test("数据维护的项目名称独立手填，不读取项目来源或按账号选择项目", () => {
   const source = readFileSync("src/app/gross-margin/_hooks/useGrossMarginWorkbench.ts", "utf8");
-  const handler = source.match(/  function handleProjectChange\(id: string\) \{[\s\S]*?\n  \}/)![0];
-  let originalPrice = "12000", rebateRate = "20", discountPrice = "9600";
-  let selection: { context: string; id: string; name?: string } | null = null;
-  const rebateRateRef = { current: rebateRate };
-  const run = vm.runInNewContext(ts.transpileModule(`${handler}\nhandleProjectChange`, {
-    compilerOptions: { target: ts.ScriptTarget.ES2022 }
-  }).outputText, {
-    projectContext: "douyin:账号:链接", projectName: "原项目", rebateRateRef,
-    setProjectSelection: (value: typeof selection) => { selection = value; },
-    setOriginalPrice: (value: string) => { originalPrice = value; },
-    setRebateRate: (value: string) => { rebateRate = value; },
-    setDiscountPrice: (value: string) => { discountPrice = value; }
-  });
-  run("manual");
-  assert.equal(originalPrice, "12000");
-  assert.equal(rebateRate, "");
-  assert.equal(rebateRateRef.current, "");
-  assert.equal(discountPrice, "");
-  assert.equal(JSON.stringify(selection), JSON.stringify({ context: "douyin:账号:链接", id: "manual", name: "原项目" }));
-  run("order-2");
-  assert.equal(JSON.stringify(selection), JSON.stringify({ context: "douyin:账号:链接", id: "order-2", name: "" }));
+  assert.doesNotMatch(source, /useGrossMarginProjects|getGrossMarginProjectSource|chooseGrossMarginProjectOrder/);
 });
 
 test("切换账号清空返点后，新账号报价不沿用上一笔尚未提交的返点状态", () => {
@@ -244,7 +224,7 @@ test("监控故障保留数值、部分成功合并；迟到刷新不能覆盖�
     metrics: [], maxDifferencePercent: 0, highRisk: false, status: "completed", warnings: [], createdAt: timestamp, updatedAt: timestamp } as GrossMarginMonitorRecord;
   let fetchStats: () => Promise<unknown> = async () => { throw new Error("抓取失败"); };
   const refresh = load<typeof import("../src/lib/gross-margin-refresh")>("src/lib/gross-margin-refresh.ts", {
-    "./concurrency": {}, "./opencli": { getBilibiliVideoStatsByUrl: () => fetchStats() },
+    "./opencli-douyin-detail": {}, "./concurrency": {}, "./opencli": { getBilibiliVideoStatsByUrl: () => fetchStats() },
     "./platform-links": { getVideoComparableKey: () => "test" }, "./utils": { shortHash: () => "test" },
     "./storage": { resolveGrossMarginMonitorRecord: async () => current,
       appendGrossMarginPlaySample: (samples: unknown) => samples,
@@ -351,9 +331,10 @@ test("剪贴板受限仍保存监控并提供手动复制入口，保存失败�
         busy: "", validationError: "", videoUrl: "https://www.bilibili.com/video/BV12Vpt62ERk", renderedReviewTemplate: { error: "" },
         effectiveReviewTemplate: "昨日文案", reviewTemplate: { content: "日期：{{date}}" }, reviewTemplateValues: {},
         renderGrossMarginReviewTemplate: () => "当日文案",
-        platform: "bilibili", matchedAccount: null, accountName: "测试", selectedProject: null, calculation: { lines: [] },
+        platform: "bilibili", matchedAccount: null, accountName: "测试", projectName: "手填名称", calculation: { lines: [] },
         copyText: async (text: string) => { assert.equal(text, "当日文案"); if (clipboardMode !== "allowed") throw new Error("NotAllowedError"); },
-        saveGrossMarginMonitorRecord: async (input: { sourceText: string }) => {
+        saveGrossMarginMonitorRecord: async (input: { sourceText: string; maintenanceProjectName: string }) => {
+          assert.equal(input.maintenanceProjectName, "手填名称");
           assert.equal(input.sourceText, "当日文案");
           saves++; if (saveFails) throw new Error("保存失败"); return { library: {} };
         },
@@ -447,6 +428,14 @@ test("维护项目独立持久化；导出与补选读取同一项目表，保�
     const exportedResponse = await post({ action: "saveMonitorRecord", platform: "bilibili", accountName: "上官北", videoUrl, sourceText: "【B站】\n账号：上官北", targetStats: { play: 10000 }, projectOrderId: "kaidu-order" });
     assert.equal(exportedResponse.status, 200);
     assert.deepEqual((await exportedResponse.json()).record.maintenanceProject, { orderId: "kaidu-order", name: "凯度微蒸烤箱" });
+    const manualResponse = await post({ action: "saveMonitorRecord", platform: "bilibili", accountName: "上官北", videoUrl,
+      sourceText: "【B站】\n账号：上官北", targetStats: { play: 10000 }, maintenanceProjectName: "手填名称" });
+    assert.equal(manualResponse.status, 200);
+    const manual = (await manualResponse.json()).record as GrossMarginMonitorRecord;
+    assert.equal(manual.maintenanceProject?.name, "手填名称");
+    assert.equal(manual.projectName, undefined);
+    const group = (await readLibrary({ cachedAccountsOnly: true })).monitorRecords.find(record => record.id === chosen.id);
+    assert.equal(group?.projectName, "批量监控分组");
   } finally {
     if (previous === undefined) delete process.env.STYLE_LIBRARY_DIR;
     else process.env.STYLE_LIBRARY_DIR = previous;

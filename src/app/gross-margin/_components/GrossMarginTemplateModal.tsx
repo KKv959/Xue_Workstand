@@ -28,11 +28,11 @@ export function GrossMarginTemplateModal({
   const [draft, setDraft] = useState(template.content);
   const preview = useMemo(() => {
     try {
-      return { text: renderGrossMarginReviewTemplate(draft, previewValues), error: "" };
+      return { text: renderGrossMarginReviewTemplate(draft, previewValues, template.platform), error: "" };
     } catch (error) {
       return { text: "", error: error instanceof Error ? error.message : "文案模板无法预览" };
     }
-  }, [draft, previewValues]);
+  }, [draft, previewValues, template.platform]);
   const canSave = Boolean(draft.trim()) && !preview.error && !busy;
   const dirty = draft !== template.content;
   const lineCount = useMemo(() => draft.split("\n").filter((line) => line.trim()).length, [draft]);

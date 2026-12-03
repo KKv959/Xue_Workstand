@@ -11,6 +11,7 @@ export const grossMarginReviewTemplateVariables = [
   { name: "videoTitle", label: "视频标题" },
   { name: "currentPlayValue", label: "当前播放量" },
   { name: "playLabel", label: "播放类型" },
+  { name: "playUnitPrice", label: "播放单价" },
   { name: "playValue", label: "播放量" },
   { name: "likeLabel", label: "点赞类型" },
   { name: "likeValue", label: "点赞数" },
@@ -88,10 +89,16 @@ export function getDefaultGrossMarginReviewTemplate(platform: GrossMarginPriceTa
   ].join("\n");
 }
 
-export function normalizeGrossMarginReviewTemplateContent(content: string) {
-  return content.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
+export function normalizeGrossMarginReviewTemplateContent(content: string, platform?: GrossMarginPriceTable["platform"]) {
+  const normalized = content.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
     .replace(/^([ \t]*项目[：:])[ \t]*$/gm, "$1{{projectName}}")
     .trim();
+
+  if (platform !== "bilibili") return normalized;
+  return normalized.replace(
+    /^([ \t]*播放量[ \t]*[（(])[ \t]*\d+(?:\.\d+)?[ \t]*元?[ \t]*[/／][ \t]*(?:万|千|个|元)[ \t]*([）)][ \t]*[：:][ \t]*{{[ \t]*playValue[ \t]*}})/gm,
+    "$1{{playUnitPrice}}$2"
+  );
 }
 
 export function findUnknownGrossMarginReviewTemplateVariables(content: string) {
@@ -103,8 +110,8 @@ export function findUnknownGrossMarginReviewTemplateVariables(content: string) {
   return [...unknown];
 }
 
-export function validateGrossMarginReviewTemplate(content: string) {
-  const normalized = normalizeGrossMarginReviewTemplateContent(content);
+export function validateGrossMarginReviewTemplate(content: string, platform?: GrossMarginPriceTable["platform"]) {
+  const normalized = normalizeGrossMarginReviewTemplateContent(content, platform);
   if (!normalized) throw new Error("文案模板不能为空");
 
   const unknownVariables = findUnknownGrossMarginReviewTemplateVariables(normalized);
@@ -115,8 +122,12 @@ export function validateGrossMarginReviewTemplate(content: string) {
   return normalized;
 }
 
-export function renderGrossMarginReviewTemplate(content: string, values: GrossMarginReviewTemplateValues) {
-  const normalized = validateGrossMarginReviewTemplate(content);
+export function renderGrossMarginReviewTemplate(
+  content: string,
+  values: GrossMarginReviewTemplateValues,
+  platform?: GrossMarginPriceTable["platform"]
+) {
+  const normalized = validateGrossMarginReviewTemplate(content, platform);
   const dateParts = reviewDateFormatter.formatToParts(new Date());
   const datePart = (type: Intl.DateTimeFormatPartTypes) => dateParts.find((part) => part.type === type)?.value;
   const currentDate = `${datePart("year")}年${datePart("month")}月${datePart("day")}日`;

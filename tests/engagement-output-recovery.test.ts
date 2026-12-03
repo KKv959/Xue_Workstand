@@ -41,6 +41,10 @@ test("评论生成与质检只恢复失败批次，失败有界且用户取消�
     let content: string;
     if (mode === "generate") {
       content = received.length === 1 ? "没有按格式返回评论" : '"第一条评论"\n"第二条评论[笑哭]"';
+    } else if (mode === "mixed") {
+      content = JSON.stringify({ items: ["新句一", 1, 3, -1, "新句二", null, "新句三", 1, "新句四"] });
+    } else if (mode === "old-picks") {
+      content = JSON.stringify({ pick: [1], new: ["新句一", "新句二", "新句三", "新句四"] });
     } else {
       const payload = JSON.parse(body.messages[1].content) as { article: string; existingComments: string[]; comments: Array<{ id: number; text: string }> };
       content = JSON.stringify({
@@ -101,6 +105,13 @@ test("评论生成与质检只恢复失败批次，失败有界且用户取消�
       assert.equal(result.attempts, 2);
       assert.equal(received.length, 2);
       assert.match(received[1].messages[2].content, /完整的 JSON 对象/);
+    });
+    await t.test("编号和新句按模型顺序还原，旧格式也可只挑一条原评", async () => {
+      const generate = () => generateCommentBatch([{ role: "user", content: "输入正文" }], 5, undefined, undefined, undefined, ["原评甲", "原评乙"]);
+      switchMode("mixed");
+      assert.deepEqual((await generate()).batchParsed, ["新句一", "原评乙", "新句二", "新句三", "新句四"]);
+      switchMode("old-picks");
+      assert.deepEqual((await generate()).batchParsed, ["原评乙", "新句一", "新句二", "新句三", "新句四"]);
     });
     await t.test("连续断网有限重试，鉴权失败不做无效重试", async () => {
       switchMode("network");

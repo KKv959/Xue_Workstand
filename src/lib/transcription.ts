@@ -14,6 +14,7 @@ import {
   getBilibiliVideoReference,
   checkDouyinVideoAvailability,
   getBilibiliSubtitle,
+  getDouyinVideoDownloadUrlWithBrowser,
   getDouyinVideoStatsByUrl,
   parseOpenCliJsonish,
   refreshDouyinVideoDownloadUrl,
@@ -809,7 +810,7 @@ async function prepareLinkSourceCoverDownload(url: string, options: AbortableOpt
   };
 }
 
-async function transcribeWithVolcengine(
+export async function transcribeWithVolcengine(
   mediaPath: string,
   options: AbortableOptions = {}
 ): Promise<{
@@ -931,7 +932,7 @@ async function transcribeWithVolcengine(
   throw lastError instanceof Error ? lastError : new Error("火山引擎转写失败");
 }
 
-async function prepareAudioForVolcengine(mediaPath: string, options: AbortableOptions = {}): Promise<{
+export async function prepareAudioForVolcengine(mediaPath: string, options: AbortableOptions = {}): Promise<{
   mediaPath: string;
   cleanupPath?: string;
   timings: Timing[];
@@ -1290,14 +1291,31 @@ async function resolveBilibiliLinkMedia(url: string, options: AbortableOptions =
 }
 
 async function resolveDouyinLinkMedia(url: string, options: AbortableOptions = {}): Promise<LinkMediaInfo> {
-  const reference = await getDouyinSingleVideoReference(url, options);
-  return {
-    mediaId: reference.id,
-    title: normalizeTitle(reference.title),
-    sourceAccountName: normalizeTitle(reference.authorName),
-    coverUrl: reference.coverUrl,
-    mediaUrls: [reference.mediaUrl]
-  };
+  try {
+    const reference = await getDouyinSingleVideoReference(url, options);
+    return {
+      mediaId: reference.id,
+      title: normalizeTitle(reference.title),
+      sourceAccountName: normalizeTitle(reference.authorName),
+      coverUrl: reference.coverUrl,
+      mediaUrls: [reference.mediaUrl]
+    };
+  } catch (error) {
+    if (isAbortError(error) || !isDouyinEmptyDetailError(error)) throw error;
+    const awemeId = extractDouyinAwemeId(url);
+    const mediaUrl = awemeId
+      ? await getDouyinVideoDownloadUrlWithBrowser(awemeId, options).catch((fallbackError) => {
+        if (isAbortError(fallbackError)) throw fallbackError;
+        return "";
+      })
+      : "";
+    if (!mediaUrl) throw error;
+    return { mediaId: awemeId, mediaUrls: [mediaUrl] };
+  }
+}
+
+function isDouyinEmptyDetailError(error: unknown) {
+  return /EMPTY_RESULT|detail returned no data|未返回详情/i.test(formatErrorDetail(error));
 }
 
 function formatLinkBrowserResolutionError(platformLabel: "B站" | "抖音", error: unknown) {

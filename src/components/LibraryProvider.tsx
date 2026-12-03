@@ -48,7 +48,7 @@ export function LibraryProvider({
     if (!hasLibraryRef.current) setLoading(true);
     setError("");
     try {
-      const overview = await loadLibraryOverview(options.force ?? true, bootstrap);
+      const overview = await loadLibraryOverview(options.force ?? true, bootstrap, window.location.search.slice(1));
       if (refreshSeq !== refreshSeqRef.current) return;
       hasLibraryRef.current = true;
       setLibrary(buildLibraryOverview(overview));
@@ -94,7 +94,11 @@ function buildLibraryOverview(library: LibraryOverviewResponse): LibraryOverview
   };
 }
 
-function loadLibraryOverview(force: boolean, bootstrap: boolean) {
+export function preloadLibraryOverview(bootstrap: boolean) {
+  return loadLibraryOverview(false, bootstrap, "");
+}
+
+function loadLibraryOverview(force: boolean, bootstrap: boolean, query: string) {
   if (libraryOverviewRequest) return libraryOverviewRequest;
   if (!force && libraryOverviewCache) return Promise.resolve(libraryOverviewCache);
 
@@ -102,7 +106,7 @@ function loadLibraryOverview(force: boolean, bootstrap: boolean) {
   libraryOverviewRequestSeq = requestSeq;
   const load = async () => {
     if (!bootstrap || force) return getLibraryOverview();
-    const result = await getLibraryBootstrap(window.location.search.slice(1));
+    const result = await getLibraryBootstrap(query);
     if (requestSeq === libraryOverviewRequestSeq && result.account) {
       const version = result.overview.accounts.find(account => account.id === result.account!.id)?.updatedAt || result.account.updatedAt;
       rememberAccountDetail(result.account, version);

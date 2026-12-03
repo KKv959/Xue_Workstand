@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { ModuleLink } from "@/components/ModuleLink";
 import {
   AlertTriangle,
   ArrowRight,
@@ -88,9 +88,9 @@ export default function MobileHomePage() {
             <span className="mobile-eyebrow">最近工作</span>
             <h2>草稿</h2>
           </div>
-          <Link className="mobile-text-link" href="/writer">
+          <ModuleLink className="mobile-text-link" href="/writer">
             全部 <ArrowRight aria-hidden="true" size={15} />
-          </Link>
+          </ModuleLink>
         </div>
         {libraryLoading ? (
           <div className="mobile-empty-card">
@@ -111,14 +111,14 @@ export default function MobileHomePage() {
         ) : library?.recentDrafts.length ? (
           <div className="mobile-list">
             {library.recentDrafts.slice(0, 4).map((draft) => (
-              <Link className="mobile-list-row" href={buildWriterDraftHref(draft)} key={draft.id}>
+              <ModuleLink className="mobile-list-row" href={buildWriterDraftHref(draft)} key={draft.id}>
                 <span className="mobile-list-icon"><FileText aria-hidden="true" size={18} /></span>
                 <span className="mobile-list-copy">
                   <strong>{draft.title || "未命名草稿"}</strong>
                   <small>{draft.targetType === "project" ? draft.projectName : draft.accountName} · {relativeTime(draft.updatedAt)}</small>
                 </span>
                 <ArrowRight aria-hidden="true" size={17} />
-              </Link>
+              </ModuleLink>
             ))}
           </div>
         ) : (
@@ -143,14 +143,14 @@ export default function MobileHomePage() {
           </div>
           <div className="mobile-list">
             {failedJobs.slice(0, 3).map((job) => (
-              <Link className="mobile-list-row danger" href={job.href || "/mobile"} key={job.id}>
+              <ModuleLink className="mobile-list-row danger" href={job.href || "/mobile"} key={job.id}>
                 <span className="mobile-list-icon"><AlertTriangle aria-hidden="true" size={18} /></span>
                 <span className="mobile-list-copy">
                   <strong>{job.title}</strong>
                   <small>{job.message || job.error || "任务没有完成"}</small>
                 </span>
                 <ArrowRight aria-hidden="true" size={17} />
-              </Link>
+              </ModuleLink>
             ))}
           </div>
         </section>
@@ -200,12 +200,12 @@ function QuickAction({
   title: string;
 }) {
   return (
-    <Link className="mobile-quick-card" href={href}>
+    <ModuleLink className="mobile-quick-card" href={href}>
       <span className="mobile-quick-icon"><Icon aria-hidden="true" size={21} /></span>
       <strong>{title}</strong>
       <small>{detail}</small>
       <ArrowRight aria-hidden="true" className="mobile-quick-arrow" size={16} />
-    </Link>
+    </ModuleLink>
   );
 }
 

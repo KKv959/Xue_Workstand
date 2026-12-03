@@ -571,6 +571,7 @@ export function saveGrossMarginMonitorRecord(input: {
   platform: GrossMarginPriceTable["platform"];
   accountName: string;
   projectName?: string;
+  maintenanceProjectName?: string;
   projectOrderId?: string;
   videoUrl: string;
   sourceText: string;

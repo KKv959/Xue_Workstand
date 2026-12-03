@@ -23,7 +23,7 @@ test("C 正式入口双平台采集固定参考，补足150条且不重跑规划
     if (system.includes("搜索计划")) {
       plans += 1; content = JSON.stringify({ sources: [{ query: "折叠手机", videoType: "实机体验", discussion: "取舍" }, { query: "手机屏幕", videoType: "使用体验", discussion: "屏幕" }], queries: ["折叠手机", "手机屏幕"] });
     } else if (system.startsWith("为")) {
-      prompts.push(prompt); const count = Number(prompt.match(/输出包含 (\d+) 个字符串/)?.[1]); assert.ok(count > 0);
+      prompts.push(prompt); const count = Number(prompt.match(/输出包含 (\d+) 条评论/)?.[1]); assert.ok(count > 0);
       const returnedCount = limited ? 1 : prompts.length === 1 ? count - 3 : count;
       const comments = Array.from({ length: returnedCount }, () => "想问一下<br>这个体验细节" + (++generated));
       if (!limited && prompts.length === 1) comments.splice(0, 7, "啊", "[赞]", "https://example.com/test", "@张三", "很".repeat(150), "相同原句", "相同原句");
@@ -87,11 +87,11 @@ test("C 正式入口双平台采集固定参考，补足150条且不重跑规划
     const generationMessage = auditRecords.find((record) => record.policy === "comment_generate").messages[1].content;
     assert.ok(generationMessage.includes("视频标题（含话题标签）：折叠手机 #十年逐光"));
     assert.ok(auditRecords.every((record) => record.policy !== "comment_output_review"));
-    const referenceBlock = generationMessage.split("以下是按来源分组的抓取原评。\n")[1].split("\n</表达参考>")[0];
-    const promptReferences = JSON.parse(referenceBlock.split("\n")[0]);
-    assert.equal(promptReferences.length, 2);
-    assert.equal(promptReferences.flatMap((group: { comments: string[] }) => group.comments).length, researchCache.research.referenceSamples.length);
-    assert.deepEqual(promptReferences.flatMap((group: { comments: string[] }) => group.comments).sort(), researchCache.research.referenceSamples.map((sample: { text: string }) => sample.text).sort(), "提示词保留全部所选原话，不概括或改写");
+    const referenceBlock = generationMessage.split("<表达参考>")[1].split("</表达参考>")[0];
+    assert.equal((referenceBlock.match(/^\[(?:douyin|bilibili)\] /gm) || []).length, 2);
+    const promptReferences = [...referenceBlock.matchAll(/^\[(\d+)\] (.+)$/gm)];
+    assert.deepEqual(promptReferences.map((row) => Number(row[1])), promptReferences.map((_, index) => index));
+    assert.deepEqual(promptReferences.map((row) => row[2]).sort(), researchCache.research.referenceSamples.map((sample: { text: string }) => sample.text).sort(), "提示词保留全部所选原话，不概括或改写");
     const generatedBeforeResume = generated;
     await writeJsonFile(path.join(root, "settings/ai-models.json"), { schemaVersion: 1, revision: 1, updatedAt: null, overrides: { comment_output_review: { model: "unused-old-review-model", effort: "high" } } });
     const resumed = await generateEngagement(request, { checkpointId: "fixture-run" });

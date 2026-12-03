@@ -8,6 +8,8 @@ import "./settings.css";
 
 const effortLabels = { low: "轻量", medium: "均衡", high: "深入", xhigh: "最高" };
 const modelLabels: Record<string, string> = {
+  "gpt-6.2-astra": "6.2-Astra",
+  "gpt-6.2-sol": "6.2-Sol",
   "gpt-6-astra": "6-Astra",
   "gpt-6.1-sol": "6.1-Sol",
   "gpt-6-sol": "6-Sol",

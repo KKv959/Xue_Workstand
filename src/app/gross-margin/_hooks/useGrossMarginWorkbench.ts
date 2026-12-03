@@ -46,8 +46,6 @@ import {
   type PlatformKey
 } from "../_lib/gross-margin-workbench-model";
 import { useGrossMarginAccountRefresh } from "./useGrossMarginAccountRefresh";
-import { useGrossMarginProjects } from "./useGrossMarginProjects";
-import { chooseGrossMarginProjectOrder, findGrossMarginProjectOrders, getGrossMarginProjectPrices } from "@/lib/gross-margin-projects";
 
 type BusyState = "" | "refresh" | "prices" | "price-editor" | "export" | "template" | "bulk-monitor";
 type VideoAccountLookupState = {
@@ -94,27 +92,8 @@ export function useGrossMarginWorkbench() {
   const accountNameRef = useRef("");
   const rebateRateRef = useRef("");
   const videoAccountLookupRequestRef = useRef(0);
-  const projects = useGrossMarginProjects(libraryLoaded);
-  const [projectSelection, setProjectSelection] = useState<{ context: string; id: string; name?: string } | null>(null);
-  const projectContext = `${platform}:${accountName}:${videoUrl}`;
-  const projectSourceRef = useRef(projects.source);
-  const projectSelectionRef = useRef(projectSelection);
-  useEffect(() => { projectSourceRef.current = projects.source; projectSelectionRef.current = projectSelection; }, [projects.source, projectSelection]);
-  const projectOrders = useMemo(() => findGrossMarginProjectOrders(projects.source?.orders || [], platform, accountName), [projects.source, platform, accountName]);
-  const selectedProject = projectSelection?.context === projectContext
-    ? projectOrders.find(order => order.id === projectSelection.id) || null
-    : chooseGrossMarginProjectOrder(projectOrders, videoUrl);
-  const projectName = selectedProject?.projectName || (projectSelection?.context === projectContext ? projectSelection.name || "" : "");
-
-  // 异步项目表到达或账号/链接切换后，带入选中记录的原始金额。
-  useEffect(() => {
-    if (!selectedProject) return;
-    const prices = getGrossMarginProjectPrices(selectedProject);
-    setOriginalPrice(prices.originalPrice);
-    setRebateRate(prices.rebateRate);
-    rebateRateRef.current = prices.rebateRate;
-    setDiscountPrice(prices.discountPrice);
-  }, [projectContext, selectedProject]);
+  const [projectName, setProjectName] = useState("");
+  const pastedUrlRef = useRef("");
 
   const tables = useMemo(() => library?.tables || [], [library]);
   const table = useMemo(
@@ -236,19 +215,7 @@ export function useGrossMarginWorkbench() {
           const resolvedName = getGrossMarginAccountDisplayName(resolvedAccount?.name || result.accountName);
           accountNameRef.current = resolvedName;
           setAccountName(resolvedName);
-          const matchingProjects = findGrossMarginProjectOrders(projectSourceRef.current?.orders || [], result.platform, resolvedName);
-          const selection = projectSelectionRef.current;
-          const manuallySelected = selection?.context === `${result.platform}:${resolvedName}:${nextUrl}`;
-          const resolvedProject = manuallySelected
-            ? matchingProjects.find(order => order.id === selection.id)
-            : chooseGrossMarginProjectOrder(matchingProjects, nextUrl);
-          if (resolvedProject) {
-            const prices = getGrossMarginProjectPrices(resolvedProject);
-            setOriginalPrice(prices.originalPrice);
-            setRebateRate(prices.rebateRate);
-            rebateRateRef.current = prices.rebateRate;
-            setDiscountPrice(prices.discountPrice);
-          } else if (resolvedAccount && !manuallySelected) {
+          if (resolvedAccount) {
             const price = getGrossMarginAccountPrice(resolvedAccount, "custom");
             setAccountPriceKind(price.kind);
             setOriginalPrice(String(price.value));
@@ -258,9 +225,7 @@ export function useGrossMarginWorkbench() {
           }
           setVideoAccountLookup({
             status: resolvedAccount ? "matched" : "unmatched",
-            message: resolvedAccount
-              ? `已识别账号：${resolvedName}`
-              : `已识别账号「${resolvedName}」，可选择当月项目或手动填写价格。`
+            message: `已识别账号：${resolvedName}`
           });
         })
         .catch((error) => {
@@ -270,7 +235,7 @@ export function useGrossMarginWorkbench() {
             message: error instanceof Error ? error.message : "视频账号识别失败，请手动填写账号名。"
           });
         });
-    }, 500);
+    }, pastedUrlRef.current === nextUrl ? 0 : 500);
 
     return () => {
       window.clearTimeout(timer);
@@ -287,7 +252,7 @@ export function useGrossMarginWorkbench() {
   }
 
   function handlePlatformChange(nextPlatform: PlatformKey) {
-    clearProjectPrices();
+    clearPrices();
     setPlatform(nextPlatform);
     const nextTable = tables.find((item) => item.platform === nextPlatform) || null;
     if (!nextTable) return;
@@ -303,7 +268,7 @@ export function useGrossMarginWorkbench() {
   function handleAccountNameChange(rawValue: string) {
     const value = getGrossMarginAccountDisplayName(rawValue);
     if (value === accountNameRef.current) return;
-    clearProjectPrices();
+    clearPrices();
     accountNameRef.current = value;
     setAccountName(value);
     setVideoAccountLookup({ status: "idle", message: "" });
@@ -311,9 +276,10 @@ export function useGrossMarginWorkbench() {
     if (nextAccount) applyAccountPrice(nextAccount, "custom");
   }
 
-  function handleVideoUrlChange(value: string) {
+  function handleVideoUrlChange(value: string, pasted = false) {
     const nextUrl = normalizeVideoUrlInput(value);
-    if (nextUrl !== videoUrl) clearProjectPrices();
+    pastedUrlRef.current = pasted ? nextUrl : "";
+    if (nextUrl !== videoUrl) clearPrices();
     setVideoUrl(nextUrl);
     const nextPlatform = detectVideoPlatform(nextUrl);
     if (nextPlatform && nextPlatform !== platform) handlePlatformChange(nextPlatform);
@@ -342,26 +308,15 @@ export function useGrossMarginWorkbench() {
   }
 
   function handleAccountPriceKindChange(kind: AccountPriceKind) {
-    setProjectSelection({ context: projectContext, id: "manual", name: projectName });
     setAccountPriceKind(kind);
     if (matchedAccount) applyAccountPrice(matchedAccount, kind);
   }
 
-  function clearProjectPrices() {
-    setProjectSelection(null);
+  function clearPrices() {
     setOriginalPrice("");
     setRebateRate("");
     rebateRateRef.current = "";
     setDiscountPrice("");
-  }
-
-  function handleProjectChange(id: string) {
-    setProjectSelection({ context: projectContext, id, name: id === "manual" ? projectName : "" });
-    if (id === "manual") {
-      setRebateRate("");
-      rebateRateRef.current = "";
-      setDiscountPrice("");
-    }
   }
 
   async function handleRefresh() {
@@ -463,7 +418,7 @@ export function useGrossMarginWorkbench() {
       const result = await saveGrossMarginMonitorRecord({
         platform,
         accountName: matchedAccount?.name || accountName,
-        projectOrderId: selectedProject?.id,
+        maintenanceProjectName: projectName.trim() || undefined,
         videoUrl,
         sourceText: reviewText,
         targetStats: Object.fromEntries(
@@ -538,7 +493,7 @@ export function useGrossMarginWorkbench() {
       template
     });
     setPlatform(imported.platform);
-    clearProjectPrices();
+    clearPrices();
     setPriceInputs(imported.priceInputs);
     setSelectedOptions(imported.selectedOptions);
     setQuantityInputs(imported.quantityInputs);
@@ -554,13 +509,8 @@ export function useGrossMarginWorkbench() {
   }
 
   return {
-    projectOrders,
-    selectedProject,
     projectName,
-    projectSelectionValue: selectedProject?.id || (projectSelection?.context === projectContext ? projectSelection.id : "choose"),
-    projectMonth: projects.source?.month || "",
-    handleProjectChange,
-    handleManualProjectNameChange: (name: string) => setProjectSelection({ context: projectContext, id: "manual", name: name.trim() }),
+    setProjectName,
     accountName,
     accountPriceKind,
     activePricePanelServiceConfigs,

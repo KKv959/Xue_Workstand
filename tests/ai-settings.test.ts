@@ -41,12 +41,15 @@ test("配置原子保存、热读取与并发版本冲突，恢复默认不改�
   assert.equal(config.reasoningEffort, saved.overrides.comment_plan?.effort);
   const view = await getAiSettingsView();
   assert.ok(view.models.includes("gpt-5.6-sol"));
-  assert.equal(view.effective.trendradar.model, "gpt-5.6-sol");
-  assert.equal(view.effective.comment_generate.model, "gpt-6-astra");
+  assert.ok(view.models.includes("gpt-6.2-sol"));
+  assert.ok(view.models.includes("gpt-6.2-astra"));
+  assert.equal(view.effective.trendradar.model, "gpt-6.2-sol");
+  assert.equal(view.effective.web_research.model, "gpt-6.2-sol");
+  assert.equal(view.effective.comment_generate.model, "gpt-6.2-astra");
   assert.equal(view.effective.comment_generate.effort, "low");
-  assert.equal(view.effective.danmaku.model, "gpt-6.1-sol");
+  assert.equal(view.effective.danmaku.model, "gpt-6.2-sol");
   assert.equal(view.effective.danmaku.effort, "low");
-  assert.deepEqual(view.effective.writer_prompt, { model: "gpt-6.1-sol", effort: "low" });
+  assert.deepEqual(view.effective.writer_prompt, { model: "gpt-6.2-sol", effort: "low" });
   assert.equal(view.inheritedEfforts.transcript_clean, "low");
   assert.equal(view.inheritedEfforts.image_generate, "none");
   assert.equal(JSON.stringify(view).includes("apiKey"), false);
@@ -137,7 +140,7 @@ test("真实请求体使用保存的模型及等级，覆盖旧调用参数并�
     const prompt = "最好角度是从‘白酒vs白人’或是‘中国白酒价格震惊老外’或是‘中国白酒在国外算是顶奢’这种角度去切入，然后中间会穿插老哥得知后的切片+老哥喝完酒反应的切片，所以语言描述不用太多，主要还是要有噱头，够标题党，层层爆点，另外按账号风格卡进行输出，要有账号的风格";
     reply = "  可从‘白酒vs白人’‘中国白酒价格震惊老外’或‘中国白酒在国外算是顶奢’等角度切入。中间穿插老哥得知后的切片和喝完酒后的反应切片。语言简短，有噱头、够标题党，爆点层层递进，并按账号风格卡输出。  ";
     assert.deepEqual(await assistWriterPrompt(prompt, new AbortController().signal), { text: reply.trim() });
-    assert.equal(bodies[4].model, "gpt-6.1-sol"); assert.equal(bodies[4].reasoning_effort, "low");
+    assert.equal(bodies[4].model, "gpt-6.2-sol"); assert.equal(bodies[4].reasoning_effort, "low");
     const messages = bodies[4].messages as { role: string; content: string }[];
     assert.deepEqual(messages.at(-1), { role: "user", content: prompt });
     const saved = await readAiSettings();

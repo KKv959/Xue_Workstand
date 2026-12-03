@@ -1664,7 +1664,7 @@ function resolveDouyinVideoLookupLimit(video: Pick<Video, "id" | "url" | "raw">)
   return Math.min(Math.max(index || 20, 20), 50);
 }
 
-async function getDouyinVideoDownloadUrlWithBrowser(awemeId: string, options: { signal?: AbortSignal } = {}) {
+export async function getDouyinVideoDownloadUrlWithBrowser(awemeId: string, options: { signal?: AbortSignal } = {}) {
   const videoUrl = buildDouyinVideoUrl(awemeId);
   if (!videoUrl) return "";
 

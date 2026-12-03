@@ -1,6 +1,5 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
 import { normalizeGrossMarginAccountName } from "@/lib/gross-margin-account-names";
 import { WorkbenchSelect, WorkbenchSelectPopover } from "@/components/WorkbenchSelect";
 
@@ -14,9 +13,9 @@ import {
 import type { GrossMarginAccountPrice } from "@/lib/types";
 import type { GrossMarginWorkbenchController } from "../_hooks/useGrossMarginWorkbench";
 import {
+  formatMaintenanceOptionName,
   formatMoney,
   formatPlatform,
-  formatTypeOptionName,
   getGrossMarginAccountPrice,
   formatUnitPrice
 } from "../_lib/gross-margin-workbench-model";
@@ -36,6 +35,7 @@ type GrossMarginMaintenancePaneProps = Pick<
   | "originalPrice"
   | "platform"
   | "platformAccounts"
+  | "priceInputs"
   | "quantityInputs"
   | "rebateRate"
   | "selectedOptions"
@@ -46,13 +46,8 @@ type GrossMarginMaintenancePaneProps = Pick<
   | "updateOriginalPrice"
   | "videoUrl"
   | "videoAccountLookup"
-  | "projectOrders"
-  | "selectedProject"
-  | "projectSelectionValue"
-  | "projectMonth"
-  | "handleProjectChange"
   | "projectName"
-  | "handleManualProjectNameChange"
+  | "setProjectName"
 >;
 
 type GrossMarginAccountComboboxProps = {
@@ -96,6 +91,7 @@ export function GrossMarginMaintenancePane({
   originalPrice,
   platform,
   platformAccounts,
+  priceInputs,
   quantityInputs,
   rebateRate,
   selectedOptions,
@@ -106,22 +102,9 @@ export function GrossMarginMaintenancePane({
   updateOriginalPrice,
   videoUrl,
   videoAccountLookup,
-  projectOrders,
-  selectedProject,
-  projectSelectionValue,
-  projectMonth,
-  handleProjectChange,
   projectName,
-  handleManualProjectNameChange
+  setProjectName
 }: GrossMarginMaintenancePaneProps) {
-  const [editingProject, setEditingProject] = useState(false);
-  const projectInputRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (!editingProject) return;
-    // 等下拉浮层关闭后再聚焦，避免浮层的焦点约束拦截输入框。
-    const frame = requestAnimationFrame(() => projectInputRef.current?.focus());
-    return () => cancelAnimationFrame(frame);
-  }, [editingProject]);
   const selectedAccountPrice = matchedAccount
     ? getGrossMarginAccountPrice(matchedAccount, accountPriceKind)
     : null;
@@ -149,31 +132,20 @@ export function GrossMarginMaintenancePane({
                 onChange={handleAccountNameChange}
                 value={accountName}
               />
-              <span className={`field-hint${!selectedProject && !matchedAccount && accountName.trim() ? " warning" : ""}`}>
-                {selectedProject ? "已带入项目报价" : matchedAccount ? `已匹配${selectedAccountPrice?.label}：${formatMoney(selectedAccountPrice?.value || 0)}` : accountName.trim() ? "未匹配账号，价格可手填" : "\u00a0"}
+              <span className={`field-hint${!matchedAccount && accountName.trim() ? " warning" : ""}`}>
+                {matchedAccount ? `已匹配${selectedAccountPrice?.label}：${formatMoney(selectedAccountPrice?.value || 0)}` : accountName.trim() ? "未匹配账号，价格可手填" : "\u00a0"}
               </span>
             </div>
-            <div className="field gross-project-field" title={selectedProject ? `${selectedProject.projectName}${selectedProject.date ? ` · ${selectedProject.date}` : ""}` : undefined}>
+            <div className="field gross-project-field">
               <label htmlFor="gross-project">项目</label>
-              <div className="gross-project-controls">
-                <input
-                  aria-label="项目名称" aria-describedby="gross-project-hint" autoComplete="off" ref={projectInputRef}
-                  id="gross-project" name="projectName" defaultValue={projectName} placeholder="输入项目名称，回车或点击其它位置保存"
-                  onBlur={event => {
-                    handleManualProjectNameChange(event.target.value);
-                    setEditingProject(false);
-                  }}
-                  onKeyDown={event => {
-                    if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                      event.preventDefault();
-                      event.currentTarget.blur();
-                    }
-                  }}
-                />
-              </div>
-              <span id="gross-project-hint" className={`field-hint${selectedProject?.warning ? " warning" : ""}`} role="status" title={selectedProject?.warning}>
-                {selectedProject?.warning || (selectedProject ? `返点金额：${formatMoney(selectedProject.rebateAmount || 0)}` : "项目名称和报价请手动填写")}
-              </span>
+              <input
+                id="gross-project"
+                name="projectName"
+                autoComplete="off"
+                placeholder="手动填写项目名称"
+                value={projectName}
+                onChange={event => setProjectName(event.target.value)}
+              />
             </div>
             <div className="field">
               <label htmlFor="gross-video-url">视频链接</label>
@@ -184,8 +156,7 @@ export function GrossMarginMaintenancePane({
                 type="url"
                 value={videoUrl}
                 title={videoUrl || undefined}
-                onBlur={() => handleVideoUrlChange(videoUrl)}
-                onChange={(event) => handleVideoUrlChange(event.target.value)}
+                onChange={(event) => handleVideoUrlChange(event.target.value, (event.nativeEvent as InputEvent).inputType === "insertFromPaste")}
                 placeholder="粘贴视频链接，导出时会带上…"
               />
               <span
@@ -299,7 +270,7 @@ export function GrossMarginMaintenancePane({
                       >
                         {options.map((option) => (
                           <option key={option.id} value={option.id}>
-                            {formatTypeOptionName(option.name)}
+                            {formatMaintenanceOptionName(platform, option, priceInputs[option.id])}
                           </option>
                         ))}
                       </WorkbenchSelect>

@@ -1,5 +1,6 @@
 import { getGrossMarginAccountDisplayName, normalizeGrossMarginAccountName } from "@/lib/gross-margin-account-names";
 import {
+  parseGrossMarginAmount,
   parseGrossMarginMetric,
   formatThreshold,
   getAbsoluteServiceQuantity,
@@ -211,6 +212,7 @@ export function buildGrossMarginTemplateValues({
       ? String(currentPlayCount)
       : "未获取",
     playLabel: platform === "bilibili" ? formatBilibiliPlayChannel(playLine) : formatReviewLabelSuffix(playLine),
+    playUnitPrice: playLine?.optionId ? `${playLine.unitPrice}/${playLine.quantityUnit}` : "",
     playValue: formatReviewMetricValue(playLine, platform),
     likeLabel: formatReviewLabelSuffix(likeLine),
     likeValue: formatReviewMetricValue(likeLine, platform),
@@ -259,6 +261,15 @@ export function formatEngagementTargetCounts({ commentCount, danmakuCount }: Eng
 
 export function formatTypeOptionName(name: string) {
   return name.replace(/（[^）]*）/g, "").replace(/\([^)]*\)/g, "").replace(/\s+/g, " ").trim();
+}
+
+export function formatMaintenanceOptionName(platform: PlatformKey, option: GrossMarginPriceOption, draftPrice?: string) {
+  const name = formatTypeOptionName(option.name);
+  if (platform === "bilibili" && option.service === "play" && /^\d+(?:\.\d+)?\s*元?\s*[/／]\s*(?:万|千|个|元)$/.test(name)) {
+    const unitPrice = parseGrossMarginAmount(draftPrice ?? option.unitPrice) ?? 0;
+    return `${unitPrice}元/${option.quantityUnit}`;
+  }
+  return name;
 }
 
 export function formatMoney(value: number) {

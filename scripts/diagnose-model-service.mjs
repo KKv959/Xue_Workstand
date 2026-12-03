@@ -9,7 +9,7 @@ const variants = pathComparison ? ["chat_completions", "responses"].flatMap(api 
   name: `${api}-${withV1 ? "with-v1" : "without-v1"}`, model: base.model, proxy: true, api, withV1
 }))) : [
   { name: "configured-model-proxy-chat", model: base.model, proxy: true, api: "chat_completions" },
-  { name: "astra-proxy-chat", model: "gpt-6-astra", proxy: true, api: "chat_completions" },
+  { name: "astra-proxy-chat", model: "gpt-6.2-astra", proxy: true, api: "chat_completions" },
   { name: "configured-model-direct-chat", model: base.model, proxy: false, api: "chat_completions" },
   { name: "configured-model-proxy-responses", model: base.model, proxy: true, api: "responses" }
 ];

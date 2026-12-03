@@ -156,16 +156,6 @@
   align-items: flex-start;
 }
 
-.gross-project-controls {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 42px;
-  align-items: stretch;
-  gap: 10px;
-}
-
-.gross-project-controls .workbench-select { min-width: 0; width: 100%; }
-.gross-project-controls > .btn { width: 42px; min-height: 42px; padding: 0; }
-
 /* Keep async hints on one reserved line so sync/lookup states do not move the form. */
 .gross-account-row .field-hint {
   min-height: 1.3em;

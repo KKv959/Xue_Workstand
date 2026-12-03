@@ -5,9 +5,11 @@ import {
   buildGrossMarginTemplateValues,
   buildImportedMaintenanceState,
   findGrossMarginAccount,
+  formatMaintenanceOptionName,
   getGrossMarginAccountPrice,
   normalizeTemplateText
 } from "../src/app/gross-margin/_lib/gross-margin-workbench-model";
+import { calculateGrossMargin, makeEmptyQuantityInputs } from "../src/lib/gross-margin-calculator";
 import type {
   GrossMarginAccountPrice,
   GrossMarginCalculationLine,
@@ -102,6 +104,28 @@ test("当前播放量保留真实零值，缺失或非法数据显式显示未�
     });
     assert.equal(values.currentPlayValue, currentPlayCount === 0 ? "0" : "未获取");
   }
+});
+
+test("B站播放类型和模板读取当前单价，保留命名的播放通道", () => {
+  const option = makeOption({ id: "bilibili-play-default", service: "play", name: "150元/万", unitPrice: 150, quantityUnit: "万" });
+  const table: GrossMarginPriceTable = { platform: "bilibili", items: [option], updatedAt };
+  for (const draft of ["172.5", "0"]) {
+    const calculation = calculateGrossMargin({
+      configs: [{ service: "play", label: "播放" }], discountPrice: 0, originalPrice: 0,
+      priceInputs: { [option.id]: draft }, quantityInputs: { ...makeEmptyQuantityInputs(), play: "2" },
+      selectedOptions: { play: option.id }, table
+    });
+    const values = buildGrossMarginTemplateValues({
+      account: null, accountName: "", calculation, platform: "bilibili", splitDeliveryEnabled: false, videoUrl: ""
+    });
+    assert.equal(formatMaintenanceOptionName("bilibili", option, draft), `${draft}元/万`);
+    assert.equal(calculation.lines[0].unitPrice, Number(draft));
+    assert.equal(calculation.lines[0].total, 2 * Number(draft));
+    assert.equal(values.playUnitPrice, `${draft}/万`);
+  }
+  assert.equal(formatMaintenanceOptionName("bilibili", option), "150元/万");
+  assert.equal(formatMaintenanceOptionName("bilibili", { ...option, name: "正常通道（日速几千）" }, "172.5"), "正常通道");
+  assert.equal(formatMaintenanceOptionName("douyin", option, "172.5"), "150元/万");
 });
 
 test("评论弹幕目标只在有数量时生成跳转参数", () => {

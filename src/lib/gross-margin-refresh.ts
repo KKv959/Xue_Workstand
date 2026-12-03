@@ -1,3 +1,4 @@
+import { getDouyinVideoIdentity } from "./opencli-douyin-detail";
 import { mapWithConcurrency } from "./concurrency";
 import {
   getBilibiliVideoStatsByUrl,
@@ -65,6 +66,16 @@ export async function resolveGrossMarginVideoAccount(
     throw new Error("没有识别到视频平台，请粘贴抖音或 B站单条视频链接。");
   }
 
+  if (platform === "douyin") {
+    const target = extractDouyinAwemeId(normalizedUrl) || normalizedUrl;
+    const identity = await getDouyinVideoIdentity(target, options).catch(error => {
+      if (options.signal?.aborted || error instanceof Error && error.name === "AbortError") throw error;
+      return null;
+    });
+    if (identity?.authorName) {
+      return { platform, accountName: identity.authorName, videoTitle: identity.title, currentPlayCount: null, videoUrl: identity.url };
+    }
+  }
   const resolvedUrl = platform === "douyin"
     ? await resolveDouyinVideoUrl(normalizedUrl, { signal: options.signal })
     : normalizedUrl;

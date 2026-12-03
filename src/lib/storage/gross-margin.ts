@@ -361,7 +361,7 @@ export async function saveGrossMarginReviewTemplate(input: {
 }) {
   await ensureGrossMarginDirs();
   const platform = normalizeGrossMarginPlatform(input.platform);
-  const content = validateGrossMarginReviewTemplate(input.content);
+  const content = validateGrossMarginReviewTemplate(input.content, platform);
   const template = normalizeGrossMarginReviewTemplate(platform, {
     platform,
     content,
@@ -412,7 +412,7 @@ function normalizeGrossMarginReviewTemplate(
   template?: Partial<GrossMarginReviewTemplate> | null
 ): GrossMarginReviewTemplate {
   const defaultContent = getDefaultGrossMarginReviewTemplate(platform);
-  const content = normalizeGrossMarginReviewTemplateContent(template?.content || "");
+  const content = normalizeGrossMarginReviewTemplateContent(template?.content || "", platform);
   const customized = Boolean(content);
   const effectiveContent = customized ? validateGrossMarginReviewTemplate(content) : defaultContent;
 

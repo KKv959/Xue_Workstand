@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { ModuleLink } from "@/components/ModuleLink";
 import {
   Activity,
   AlertTriangle,
@@ -58,7 +58,7 @@ export default function MobileMorePage() {
           {featureItems.map((item) => {
             const Icon = item.icon;
             return (
-              <Link className="mobile-list-row" href={item.href} key={item.href}>
+              <ModuleLink className="mobile-list-row" href={item.href} key={item.href}>
                 <span className="mobile-list-icon"><Icon aria-hidden="true" size={18} /></span>
                 <span className="mobile-list-copy">
                   <strong>{item.label}</strong>
@@ -66,7 +66,7 @@ export default function MobileMorePage() {
                 </span>
                 {!item.mobileReady ? <span className="mobile-desktop-hint">桌面更佳</span> : null}
                 <ArrowRight aria-hidden="true" size={17} />
-              </Link>
+              </ModuleLink>
             );
           })}
         </div>

@@ -3,8 +3,10 @@ import test from "node:test";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
+import { resolveGrossMarginVideoAccount } from "../src/lib/gross-margin-refresh";
 import { resolveLinkSourceMedia } from "../src/lib/transcription";
 import { refreshDouyinVideoDownloadUrl } from "../src/lib/opencli";
+import { formatJobErrorMessage } from "../src/lib/job-messages";
 import type { Account } from "../src/lib/types";
 
 const id = "7697942603035168042";
@@ -24,6 +26,8 @@ async function fixture(run: (events: () => Promise<string[][]>) => Promise<void>
 const args=process.argv.slice(2); fs.appendFileSync(process.env.DETAIL_EVENTS, JSON.stringify(args.slice(0,3))+'\\n');
 if(args[0]==='douyin' && args[1]==='detail') {
  if(process.env.DETAIL_ERROR) { console.log(JSON.stringify({ok:false,error:{code:'AUTH',message:'HTTP 403 登录失效'}})); process.exit(1); }
+ if(process.env.DETAIL_EMPTY_ONCE && fs.readFileSync(process.env.DETAIL_EVENTS,'utf8').trim().split('\\n').length===1) { console.log(JSON.stringify({ok:false,error:{code:'EMPTY_RESULT',message:'douyin detail returned no data'}})); process.exit(1); }
+ if(process.env.DETAIL_EMPTY) { console.log(JSON.stringify({ok:false,error:{code:'EMPTY_RESULT',message:'douyin detail returned no data',hint:'视频未返回详情'}})); process.exit(1); }
  if(process.env.DETAIL_DELAY) await new Promise(r=>setTimeout(r,10000));
  console.log(JSON.stringify({ok:true,data:JSON.parse(process.env.DETAIL_PAYLOAD)}));
 } else if(args[0]==='browser' && process.env.DETAIL_BROWSER_MODE) {
@@ -49,6 +53,13 @@ test("单链接用 detail 一次读取标题、作者、封面和媒体，不再
   assert.equal(result.title, "真实发布文案"); assert.equal(result.sourceAccountName,"测试作者");
   assert.equal(result.coverUrl,payload.cover); assert.deepEqual(result.mediaUrls,[mediaUrl]);
   assert.equal((await events()).length,1);
+}));
+
+test("维护页从搜索结果链接一次识别作者，无需视频媒体和互动指标", async () => fixture(async events => {
+  process.env.DETAIL_PAYLOAD = JSON.stringify([{ aweme_id: id, desc: "标题", author: "作者" }]);
+  const result = await resolveGrossMarginVideoAccount(`https://www.douyin.com/root/search/example?modal_id=${id}`);
+  assert.deepEqual(result, { platform: "douyin", accountName: "作者", videoTitle: "标题", currentPlayCount: null, videoUrl: url });
+  assert.deepEqual(await events(), [["douyin", "detail", id]]);
 }));
 
 test("单条媒体补全直接按作品 ID 查详情，不拉作者作品列表", async () => fixture(async events => {
@@ -77,6 +88,28 @@ test("读取失败保留中文可操作原因，取消不回退拉列表", async
   delete process.env.DETAIL_ERROR; process.env.DETAIL_DELAY="1";
   await assert.rejects(refreshDouyinVideoDownloadUrl(account,{id,url,raw:{}},{signal:AbortSignal.timeout(150)}), error=>error instanceof Error && /Abort|停止|取消/.test(error.name+error.message));
 }));
+
+test("详情接口空结果时从播放页提取媒体地址", async () => fixture(async events => {
+  process.env.DETAIL_EMPTY="1"; process.env.DETAIL_BROWSER_MODE="1";
+  const result=await resolveLinkSourceMedia({url,resolvedUrl:url,platform:"douyin"});
+  assert.equal(result.resolvedUrl,url);
+  assert.deepEqual(result.mediaUrls,["https://video.example.test/alternate.mp4"]);
+  assert.deepEqual((await events()).map(args=>args[0]),["douyin","douyin","browser","browser"]);
+}));
+
+test("详情接口瞬时空结果时在原路径重试成功", async () => fixture(async events => {
+  process.env.DETAIL_EMPTY_ONCE="1";
+  const result=await resolveLinkSourceMedia({url,resolvedUrl:url,platform:"douyin"});
+  assert.deepEqual(result.mediaUrls,[mediaUrl]);
+  assert.deepEqual((await events()).map(args=>args[0]),["douyin","douyin"]);
+}));
+
+test("详情和播放页均无结果时隐藏 OpenCLI JSON 并说明作品不可用", () => {
+  const raw = '抖音单条作品读取失败：OpenCLI 执行失败：{"code":"EMPTY_RESULT","message":"douyin detail returned no data","hint":"视频未返回详情（可能已删除或受限）"}';
+  const message = formatJobErrorMessage(raw);
+  assert.match(message, /可能已删除、设为不可见，或当前账号无权观看/);
+  assert.doesNotMatch(message, /EMPTY_RESULT|\{"code"/);
+});
 
 
 test("短链详情返回标准作品 URL，避免把分享地址作为媒体地址", async () => fixture(async events => {
