@@ -3,11 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Server } from "lucide-react";
 import { ModalBackdrop } from "./ModalBackdrop";
-import { confirmDiscardUnsavedChanges } from "./UnsavedChangesGuard";
+import { useFeedback } from "./FeedbackProvider";
 import { getServiceMode, switchServiceMode } from "@/lib/client";
 import type { ServiceMode, ServiceModeStatus } from "@/lib/types";
 
 export function ServiceModeControl() {
+  const { confirmDiscardUnsaved } = useFeedback();
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<ServiceModeStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -24,7 +25,7 @@ export function ServiceModeControl() {
   }
 
   async function change(mode: ServiceMode) {
-    if (!confirmDiscardUnsavedChanges("切换服务后需要刷新页面。请先保存未保存内容，仍要切换吗？")) return;
+    if (!(await confirmDiscardUnsaved("切换服务后需要刷新页面。请先保存未保存内容，仍要切换吗？", { title: "切换服务模式", confirmLabel: "继续切换" }))) return;
     setBusy(true);
     setMessage("正在切换，服务会短暂断开…");
     const abort = new AbortController();
@@ -77,7 +78,9 @@ export function ServiceModeControl() {
         <button className="btn" disabled={busy || !status?.available || status.mode === "development" || status.switching} onClick={() => void change("development")} type="button">切到开发服务</button>
         <button className="btn" disabled={busy || !status?.available || status.mode === "production" || status.switching} onClick={() => void change("production")} type="button">切到正式服务</button>
         <button className="btn" ref={focus} disabled={busy} onClick={() => {
-          if (confirmDiscardUnsavedChanges("刷新会丢失未保存内容，仍要刷新吗？")) window.location.reload();
+          void confirmDiscardUnsaved("刷新会丢失未保存内容，仍要刷新吗？", { title: "刷新页面", confirmLabel: "继续刷新" }).then((confirmed) => {
+            if (confirmed) window.location.reload();
+          });
         }} type="button">刷新页面</button>
       </div>
     </ModalBackdrop> : null}

@@ -4,6 +4,7 @@ import { WorkbenchSelect } from "@/components/WorkbenchSelect";
 
 import { useMemo, useRef, useState } from "react";
 import { Plus, Save, X } from "lucide-react";
+import { useFeedback } from "@/components/FeedbackProvider";
 import { ModalBackdrop } from "@/components/ModalBackdrop";
 import type {
   GrossMarginPriceOption,
@@ -56,12 +57,22 @@ export function GrossMarginPriceTableEditorModal({
   const [error, setError] = useState("");
   const activeCount = useMemo(() => rows.filter((row) => row.active).length, [rows]);
   const inactiveCount = rows.length - activeCount;
+  const { confirm } = useFeedback();
   const dirty = JSON.stringify(rows) !== JSON.stringify(initialRowsRef.current);
 
   function requestClose() {
     if (busy) return;
-    if (dirty && !window.confirm("单价表还有未保存修改，确定关闭吗？")) return;
-    onClose();
+    if (!dirty) {
+      onClose();
+      return;
+    }
+    void confirm({
+      title: "放弃未保存修改",
+      body: "单价表还有未保存修改，确定关闭吗？",
+      confirmLabel: "不保存并关闭"
+    }).then((accepted) => {
+      if (accepted) onClose();
+    });
   }
 
   function updateRow(rowId: string, patch: Partial<DraftPriceOption>) {

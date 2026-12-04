@@ -13,10 +13,6 @@
   border: 1px solid color-mix(in oklch, var(--line) 72%, transparent);
 }
 
-html[data-skin="shinigami"] .douyin-hotlist-page .page-header {
-  overflow: visible;
-}
-
 .douyin-hotlist-page .page-title-group {
   gap: 3px;
 }

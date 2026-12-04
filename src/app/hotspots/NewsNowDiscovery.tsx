@@ -77,7 +77,7 @@ export function NewsNowDiscovery({ navigation }: { navigation: ReactNode }) {
     };
     window.addEventListener("message", listener);
     const themeObserver = new MutationObserver(() => command("connect"));
-    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme", "data-skin"] });
+    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme"] });
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
     const motionChanged = () => command("connect");
     const layoutChanged = (event: StorageEvent) => { if (event.key === NEWSNOW_LAYOUT_KEY || event.key === null) command("connect"); };

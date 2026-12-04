@@ -2,8 +2,10 @@
 
 import Link from "next/link";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { hasUnsavedChanges } from "./UnsavedChangesGuard";
 
 export type FeedbackTone = "success" | "info" | "warning" | "error";
 
@@ -26,9 +28,23 @@ type FeedbackToast = Required<Pick<FeedbackInput, "tone" | "message" | "duration
     id: string;
   };
 
+export type ConfirmInput = {
+  title: string;
+  body: ReactNode;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  tone?: "danger" | "primary";
+};
+
+type PendingConfirm = ConfirmInput & {
+  resolve: (accepted: boolean) => void;
+};
+
 type FeedbackContextValue = {
   notify: (input: FeedbackInput) => void;
   dismiss: (id: string) => void;
+  confirm: (input: ConfirmInput) => Promise<boolean>;
+  confirmDiscardUnsaved: (message: string, options?: Partial<Omit<ConfirmInput, "body">>) => Promise<boolean>;
 };
 
 const FeedbackContext = createContext<FeedbackContextValue | null>(null);
@@ -36,10 +52,50 @@ const DEFAULT_TOAST_DURATION_MS = 5000;
 
 export function FeedbackProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<FeedbackToast[]>([]);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+  const pendingConfirmRef = useRef<PendingConfirm | null>(null);
   const lastToastRef = useRef<{ key: string; at: number } | null>(null);
 
   const dismiss = useCallback((id: string) => {
     setToasts((current) => current.filter((toast) => toast.id !== id));
+  }, []);
+
+  const settleConfirm = useCallback((accepted: boolean) => {
+    const active = pendingConfirmRef.current;
+    if (!active) return;
+    pendingConfirmRef.current = null;
+    setPendingConfirm(null);
+    active.resolve(accepted);
+  }, []);
+
+  const confirm = useCallback((input: ConfirmInput) => {
+    if (pendingConfirmRef.current) {
+      pendingConfirmRef.current.resolve(false);
+    }
+    return new Promise<boolean>((resolve) => {
+      const next: PendingConfirm = { ...input, resolve };
+      pendingConfirmRef.current = next;
+      setPendingConfirm(next);
+    });
+  }, []);
+
+  const confirmDiscardUnsaved = useCallback(
+    (message: string, options: Partial<Omit<ConfirmInput, "body">> = {}) => {
+      if (!hasUnsavedChanges()) return Promise.resolve(true);
+      return confirm({
+        title: options.title ?? "有未保存修改",
+        body: message,
+        confirmLabel: options.confirmLabel ?? "继续",
+        cancelLabel: options.cancelLabel ?? "取消",
+        tone: options.tone ?? "danger"
+      });
+    },
+    [confirm]
+  );
+
+  useEffect(() => () => {
+    pendingConfirmRef.current?.resolve(false);
+    pendingConfirmRef.current = null;
   }, []);
 
   const notify = useCallback((input: FeedbackInput) => {
@@ -63,12 +119,27 @@ export function FeedbackProvider({ children }: { children: React.ReactNode }) {
     setToasts((current) => [toast, ...current].slice(0, 3));
   }, []);
 
-  const value = useMemo(() => ({ notify, dismiss }), [dismiss, notify]);
+  const value = useMemo(
+    () => ({ notify, dismiss, confirm, confirmDiscardUnsaved }),
+    [confirm, confirmDiscardUnsaved, dismiss, notify]
+  );
 
   return (
     <FeedbackContext.Provider value={value}>
       {children}
       <FeedbackToasts toasts={toasts} onDismiss={dismiss} />
+      {pendingConfirm ? (
+        <ConfirmDialog
+          backdropClassName="modal-backdrop confirm-modal-backdrop"
+          title={pendingConfirm.title}
+          body={pendingConfirm.body}
+          confirmLabel={pendingConfirm.confirmLabel}
+          cancelLabel={pendingConfirm.cancelLabel}
+          tone={pendingConfirm.tone}
+          onCancel={() => settleConfirm(false)}
+          onConfirm={() => settleConfirm(true)}
+        />
+      ) : null}
     </FeedbackContext.Provider>
   );
 }

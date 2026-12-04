@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { RefreshCw, WifiOff } from "lucide-react";
 import { getRemoteStatus } from "@/lib/client";
 import type { RemoteStatusResponse } from "@/lib/types";
-import { confirmDiscardUnsavedChanges } from "./UnsavedChangesGuard";
+import { useFeedback } from "./FeedbackProvider";
 
 type RemoteConnectionState = "checking" | "online" | "degraded" | "offline";
 
@@ -38,6 +38,7 @@ export function RemoteStatusProvider({
   children: React.ReactNode;
   currentBuildId: string;
 }) {
+  const { confirmDiscardUnsaved } = useFeedback();
   const [status, setStatus] = useState<RemoteStatusResponse | null>(null);
   const [connection, setConnection] = useState<RemoteConnectionState>("checking");
   const [error, setError] = useState("");
@@ -112,10 +113,13 @@ export function RemoteStatusProvider({
   );
 
   const reloadForUpdate = useCallback(() => {
-    const confirmed = confirmDiscardUnsavedChanges("当前页面有未保存内容。刷新会丢失这些修改，仍要更新吗？");
-    if (!confirmed) return;
-    window.location.reload();
-  }, []);
+    void confirmDiscardUnsaved("当前页面有未保存内容。刷新会丢失这些修改，仍要更新吗？", {
+      title: "更新工作台版本",
+      confirmLabel: "刷新更新"
+    }).then((confirmed) => {
+      if (confirmed) window.location.reload();
+    });
+  }, [confirmDiscardUnsaved]);
 
   const value = useMemo(() => ({
     status,

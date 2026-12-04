@@ -20,15 +20,15 @@ export function AppProviders({
   const needsLibrary = appMode !== "gross-margin" && isLibraryRoute(pathname);
 
   return (
-    <RemoteStatusProvider currentBuildId={buildId}>
-      <FeedbackProvider>
+    <FeedbackProvider>
+      <RemoteStatusProvider currentBuildId={buildId}>
         <LibraryProvider enabled={needsLibrary} bootstrap={pathname === "/library"}>
           <TaskProvider allowedKinds={appMode === "gross-margin" ? ["gross-margin-refresh"] : undefined}>
             {children}
           </TaskProvider>
         </LibraryProvider>
-      </FeedbackProvider>
-    </RemoteStatusProvider>
+      </RemoteStatusProvider>
+    </FeedbackProvider>
   );
 }
 

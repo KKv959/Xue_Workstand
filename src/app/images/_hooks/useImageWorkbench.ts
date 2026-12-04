@@ -4,7 +4,7 @@ import { imageModelLabel } from "@/lib/image-profile-options";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useScopedTasks } from "@/components/TaskProvider";
-import { confirmDiscardUnsavedChanges } from "@/components/UnsavedChangesGuard";
+import { useFeedback } from "@/components/FeedbackProvider";
 import { deleteImageGenerationRecords, restoreLibraryTrashOperation, getCachedImageGenerationConfig, getImageGenerationConfig, getImageGenerationRecord, getCachedImageRecords, getImageRecords, invalidateImageRecordsCache, uploadImageReferences } from "@/lib/client";
 import { imageGenerationInputSchema, type ImageFile, type ImageGenerationConfig, type ImageGenerationInput, type ImageGenerationRecord, type ImageGenerationSummary } from "@/lib/image-generation-types";
 import { imageMentionToken, imageMentionPattern, resolveImageMentions, appendImageMention, removeImageMention } from "@/lib/image-mentions";
@@ -17,6 +17,7 @@ export function useImageWorkbench() {
   const search = useSearchParams();
   const id = search.get("recordId") || "";
   const { jobs, startTask, cancelTask } = useScopedTasks({ kinds: ["image-generation"] });
+  const { confirmDiscardUnsaved } = useFeedback();
   const [config, setConfig] = useState<ImageGenerationConfig | null>(() => getCachedImageGenerationConfig());
   const [form, setForm] = useState<ImageGenerationInput>(() => emptyForm(getCachedImageGenerationConfig()?.defaultProfileId));
   const [baseline, setBaseline] = useState(() => JSON.stringify(emptyForm(getCachedImageGenerationConfig()?.defaultProfileId)));
@@ -122,8 +123,9 @@ export function useImageWorkbench() {
     setError(""); setRecord(null); setRecordReferences([]);
     router.replace(`/images?recordId=${encodeURIComponent(nextId)}`, { scroll: false });
   }
-  function newRecord() {
-    if (uploadLock.current || submitLock.current || !confirmDiscardUnsavedChanges("新建画布会清空当前未生成的输入，是否继续？")) return false;
+  async function newRecord() {
+    if (uploadLock.current || submitLock.current) return false;
+    if (!(await confirmDiscardUnsaved("新建画布会清空当前未生成的输入，是否继续？", { title: "新建创作", confirmLabel: "清空并新建" }))) return false;
     const next = emptyForm(defaultProfileId.current);
     setBatchIds([]); setActiveId(""); setForm(next); setBaseline(JSON.stringify(next)); setReferences([]); setError("");
     setRecord(null); setRecordReferences([]); setCanvasId(crypto.randomUUID()); setBoardRecords([]); setBoardTotal(0);
@@ -132,7 +134,8 @@ export function useImageWorkbench() {
     return true;
   }
   async function reproduce(recordId: string) {
-    if (submitLock.current || uploadLock.current || !confirmDiscardUnsavedChanges("复现会替换当前未生成的输入，是否继续？")) return;
+    if (submitLock.current || uploadLock.current) return;
+    if (!(await confirmDiscardUnsaved("复现会替换当前未生成的输入，是否继续？", { title: "复现作品参数", confirmLabel: "继续复现" }))) return;
     submitLock.current = true; setBusy(true); setError("");
     try {
       const { record: source, references: refs } = await getImageGenerationRecord(recordId);
@@ -180,7 +183,7 @@ export function useImageWorkbench() {
     finally { submitLock.current = false; setBusy(false); }
   }
   async function generateFromImage(image: ImageFile, instruction: string, profileId: string, size: string, ownerRecordId?: string) {
-    if (dirty && !confirmDiscardUnsavedChanges("生成修改图会替换当前未生成的输入，是否继续？")) return false;
+    if (dirty && !(await confirmDiscardUnsaved("生成修改图会替换当前未生成的输入，是否继续？", { title: "基于此图修改", confirmLabel: "继续生成" }))) return false;
     const ownerId = ownerRecordId || (record?.images.some((item) => item.id === image.id) ? record.id : [...boardRecords, ...records].find((item) => item.thumbnail?.id === image.id)?.id);
     const next: ImageGenerationInput = { ...form, profileId, size, count: 1, canvasId, prompt: `基于 ${imageMentionToken(image.id, "来源图片")} 修改：${instruction}`, referenceIds: [image.id], parentRecordId: ownerId, parentImageId: ownerId ? image.id : undefined };
     const success = await generate(next);

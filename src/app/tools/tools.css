@@ -539,16 +539,5 @@
   .tools-spin, .tools-result-pane { animation: none; }
 }
 
-/* Studio composition: expressive framing around the existing tool controls. */
-.tools-module .tools-pane-heading { position: relative; margin: calc(-1 * var(--space-6)) calc(-1 * var(--space-6)) 0; padding: 22px var(--space-6); border-bottom: 1px solid var(--line); }
-.tools-video-workspace .tools-pane-heading { background: var(--studio-lime); }
-.tools-publish-workspace .tools-pane-heading { background: var(--studio-violet); }
-.tools-module .tools-pane-heading h2 { color: var(--studio-ink); }
-.tools-module .tools-pane-heading p { color: var(--studio-ink); font-size: 12px; }
-.tools-module .tools-module-icon { color: var(--studio-ink); background: transparent; box-shadow: none; border: 1px solid currentColor; border-radius: 50%; }
-.tools-module-number { margin-left: auto; align-self: start; font: 13px var(--font-mono); color: var(--studio-ink); }
-.tools-publish-workspace { border-color: color-mix(in oklch, var(--studio-violet-ink) 25%, var(--line)); }
 .tools-module { scroll-margin-top: 20px; }
-@media (max-width: 600px) {
-  .tools-module .tools-pane-heading { margin: -16px -16px 0; padding: 20px 16px; }
-}
+.tools-module-number { margin-left: auto; align-self: start; font: 12px var(--font-mono); color: var(--muted); }

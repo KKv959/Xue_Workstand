@@ -6,26 +6,34 @@ import { AlertTriangle } from "lucide-react";
 import { ModalBackdrop } from "@/components/ModalBackdrop";
 
 export function ConfirmDialog({
+  backdropClassName,
   body,
   busy = false,
+  busyLabel,
   cancelLabel = "取消",
   confirmLabel = "确认",
   title,
+  tone = "danger",
   onCancel,
   onConfirm
 }: {
+  backdropClassName?: string;
   body: ReactNode;
   busy?: boolean;
+  busyLabel?: string;
   cancelLabel?: string;
   confirmLabel?: string;
   title: string;
+  tone?: "danger" | "primary";
   onCancel: () => void;
   onConfirm: () => void;
 }) {
   const confirmButtonRef = useRef<HTMLButtonElement>(null);
+  const resolvedBusyLabel = busyLabel ?? (tone === "danger" ? "删除中…" : "处理中…");
 
   return (
     <ModalBackdrop
+      backdropClassName={backdropClassName}
       disabled={busy}
       onClose={onCancel}
       initialFocusRef={confirmButtonRef}
@@ -45,8 +53,8 @@ export function ConfirmDialog({
           <button className="btn" disabled={busy} onClick={onCancel} type="button">
             {cancelLabel}
           </button>
-          <button className="btn danger" disabled={busy} onClick={onConfirm} ref={confirmButtonRef} type="button">
-            {busy ? "删除中…" : confirmLabel}
+          <button className={`btn ${tone}`} disabled={busy} onClick={onConfirm} ref={confirmButtonRef} type="button">
+            {busy ? resolvedBusyLabel : confirmLabel}
           </button>
         </div>
     </ModalBackdrop>

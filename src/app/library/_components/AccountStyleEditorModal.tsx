@@ -2,6 +2,7 @@
 
 import { memo } from "react";
 import { Save, Sparkles } from "lucide-react";
+import { useFeedback } from "@/components/FeedbackProvider";
 import { LibraryEditorModal } from "./LibraryEditorModal";
 
 type AccountStyleEditorModalProps = {
@@ -27,10 +28,20 @@ export const AccountStyleEditorModal = memo(function AccountStyleEditorModal({
   onGenerateStyle,
   onSaveStyle
 }: AccountStyleEditorModalProps) {
+  const { confirm } = useFeedback();
   const handleClose = () => {
     if (busy) return;
-    if (unsavedChanges && !window.confirm("账号风格卡还有未保存修改，确定关闭吗？")) return;
-    onClose();
+    if (!unsavedChanges) {
+      onClose();
+      return;
+    }
+    void confirm({
+      title: "放弃未保存修改",
+      body: "账号风格卡还有未保存修改，确定关闭吗？",
+      confirmLabel: "不保存并关闭"
+    }).then((accepted) => {
+      if (accepted) onClose();
+    });
   };
   return (
     <LibraryEditorModal labelledBy="library-style-modal-title" disabled={Boolean(busy)} unsavedChanges={unsavedChanges} onClose={handleClose}>

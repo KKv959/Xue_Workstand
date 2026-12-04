@@ -2,9 +2,8 @@
 
 import { ModuleLink } from "@/components/ModuleLink";
 import { usePathname } from "next/navigation";
-import { LibraryBig, Layers2, Flame, Home, Menu, PenLine, Sword } from "lucide-react";
+import { LibraryBig, Layers2, Flame, Home, Menu, PenLine } from "lucide-react";
 import { navPrefetch, useNavIntent } from "./useNavIntent";
-import { SkinToggle } from "./SkinToggle";
 import { TaskCenter } from "./TaskCenter";
 import { useRemoteStatus } from "./RemoteStatusProvider";
 import type { AppMode } from "@/lib/app-mode";
@@ -30,20 +29,14 @@ export function MobileAppChrome({ appMode }: { appMode: AppMode }) {
       <header className="mobile-top-bar">
         <ModuleLink className="mobile-top-brand" href="/mobile" prefetch={navPrefetch} {...linkProps("/mobile")}>
           <span className="mobile-top-mark" aria-hidden="true">
-            <Layers2 className="mobile-top-mark-default" size={21} strokeWidth={1.75} />
-            <Sword className="mobile-top-mark-shinigami" size={19} strokeWidth={2} />
+            <Layers2 size={21} strokeWidth={1.75} />
           </span>
-          <span className="mobile-brand-copy mobile-brand-copy-default">
+          <span className="mobile-brand-copy">
             <strong>风格库</strong>
             <small>私人远程工作台</small>
           </span>
-          <span className="mobile-brand-copy mobile-brand-copy-shinigami">
-            <strong>BLEACH</strong>
-            <small>SOUL SOCIETY</small>
-          </span>
         </ModuleLink>
         <div className="mobile-top-actions">
-          <SkinToggle compact />
           <ModuleLink
             className={`remote-status-chip ${remote.connection}`}
             href="/mobile/more#service-status"

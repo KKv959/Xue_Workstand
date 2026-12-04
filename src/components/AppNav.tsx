@@ -14,12 +14,10 @@ import {
   MessageSquarePlus,
   PenLine,
   Radar,
-  Sword,
   Wrench,
   Settings2
 } from "lucide-react";
 import { TaskCenter } from "./TaskCenter";
-import { SkinToggle } from "./SkinToggle";
 import { ServiceModeControl } from "./ServiceModeControl";
 import { NavigationPreferences, useNavigationVisibility } from "./NavigationPreferences";
 import type { AppMode } from "@/lib/app-mode";
@@ -45,11 +43,6 @@ const navItems: NavItem[] = [
 ];
 
 const navGroupOrder: NavItem["group"][] = ["内容发现", "创作工作区", "数据与工具"];
-const navGroupCodes: Record<NavItem["group"], string> = {
-  "内容发现": "壱 · RECON",
-  "创作工作区": "弐 · CREATION",
-  "数据与工具": "参 · ARSENAL"
-};
 
 const grossMarginNavItems = navItems.filter((item) => item.href.startsWith("/gross-margin"));
 const ROUTE_INTENT_DELAY_MS = 180;
@@ -78,16 +71,11 @@ export function AppNav({ appMode }: { appMode: AppMode }) {
         {...linkProps(brandHref)}
       >
         <span className="brand-mark" aria-hidden="true">
-          <Layers2 className="brand-mark-default" size={23} strokeWidth={1.8} />
-          <Sword className="brand-mark-shinigami" size={20} strokeWidth={1.9} />
+          <Layers2 size={23} strokeWidth={1.8} />
         </span>
-        <span className="brand-copy brand-copy-default">
+        <span className="brand-copy">
           <strong>{grossMarginMode ? "数据维护监控" : "风格库"}</strong>
           <small>{grossMarginMode ? "Windows 便携版" : "创作工作台"}</small>
-        </span>
-        <span className="brand-copy brand-copy-shinigami">
-          <strong>BLEACH</strong>
-          <small>死神 · SOUL SOCIETY</small>
         </span>
       </ModuleLink>
       <nav className="nav-list" aria-label="主导航">
@@ -97,7 +85,6 @@ export function AppNav({ appMode }: { appMode: AppMode }) {
             <section className="nav-section" key={group.label} aria-labelledby={`nav-${group.label}`}>
               <h2 className="nav-section-label" id={`nav-${group.label}`}>
                 <span>{group.label}</span>
-                <small className="nav-section-code" aria-hidden="true">{navGroupCodes[group.label]}</small>
               </h2>
               <div className="nav-section-items">
                 {group.items.map((item) => {
@@ -117,7 +104,6 @@ export function AppNav({ appMode }: { appMode: AppMode }) {
                           <Icon size={18} strokeWidth={1.75} />
                         </span>
                         <span>{item.label}</span>
-                        <span className="nav-soul-mark" aria-hidden="true">魂</span>
                       </ModuleLink>
                     </div>
                   );
@@ -128,7 +114,6 @@ export function AppNav({ appMode }: { appMode: AppMode }) {
         })}
       </nav>
       <div className="sidebar-bottom">
-        <SkinToggle />
         <TaskCenter />
         {!grossMarginMode ? <ServiceModeControl /> : null}
         {!grossMarginMode && !navigation.hidden.includes("/ai-settings") ? (

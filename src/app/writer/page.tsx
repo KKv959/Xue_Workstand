@@ -93,7 +93,7 @@ function WriterPageContent() {
     href: "/writer",
     kinds: ["write-copy"]
   });
-  const { notify } = useFeedback();
+  const { notify, confirm } = useFeedback();
   const remoteStatus = useRemoteStatus();
   const [styleRefs, setStyleRefs] = useState<WriteStyleReferenceInput[]>([]);
   const [prompt, setPrompt] = useState("");
@@ -359,10 +359,16 @@ function WriterPageContent() {
     setSelectedDraftText("");
   }, [selectGeneratedVariant]);
 
-  const handleStartNewTask = useCallback(() => {
+  const handleStartNewTask = useCallback(async () => {
     if (navigationBusy || sourceImporting) return;
-    if ((hasTaskInput || lastContent || hasAnyUnsavedChanges) && !window.confirm("新建任务会清空当前输入；已经保存的版本仍会保留。继续吗？")) {
-      return;
+    if (hasTaskInput || lastContent || hasAnyUnsavedChanges) {
+      const accepted = await confirm({
+        title: "新建写作任务",
+        body: "新建任务会清空当前输入；已经保存的版本仍会保留。继续吗？",
+        confirmLabel: "继续新建",
+        tone: "primary"
+      });
+      if (!accepted) return;
     }
 
     loadedDraftParamRef.current = "";
@@ -378,7 +384,7 @@ function WriterPageContent() {
 
     const params = createWriterReferenceParams(selectedStyleRefs, "topic");
     router.replace(`/writer?${params.toString()}`, { scroll: false });
-  }, [navigationBusy, clearDraftResult, hasAnyUnsavedChanges, hasTaskInput, lastContent, router, selectedStyleRefs, sourceImporting]);
+  }, [navigationBusy, clearDraftResult, confirm, hasAnyUnsavedChanges, hasTaskInput, lastContent, router, selectedStyleRefs, sourceImporting]);
 
   const handleSourceFiles = useCallback(async (files: File[]) => {
     if (!files.length || sourceImporting) return;

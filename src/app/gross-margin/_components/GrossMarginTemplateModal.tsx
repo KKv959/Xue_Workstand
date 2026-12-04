@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { Save, X } from "lucide-react";
+import { useFeedback } from "@/components/FeedbackProvider";
 import { ModalBackdrop } from "@/components/ModalBackdrop";
 import {
   renderGrossMarginReviewTemplate,
@@ -34,13 +35,23 @@ export function GrossMarginTemplateModal({
     }
   }, [draft, previewValues, template.platform]);
   const canSave = Boolean(draft.trim()) && !preview.error && !busy;
+  const { confirm } = useFeedback();
   const dirty = draft !== template.content;
   const lineCount = useMemo(() => draft.split("\n").filter((line) => line.trim()).length, [draft]);
 
   function requestClose() {
     if (busy) return;
-    if (dirty && !window.confirm("文案模板还有未保存修改，确定关闭吗？")) return;
-    onClose();
+    if (!dirty) {
+      onClose();
+      return;
+    }
+    void confirm({
+      title: "放弃未保存修改",
+      body: "文案模板还有未保存修改，确定关闭吗？",
+      confirmLabel: "不保存并关闭"
+    }).then((accepted) => {
+      if (accepted) onClose();
+    });
   }
 
   return (

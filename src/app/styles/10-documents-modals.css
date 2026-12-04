@@ -37,6 +37,10 @@
   overscroll-behavior: contain;
 }
 
+.confirm-modal-backdrop {
+  z-index: 95;
+}
+
 .workbench-modal { display: contents; }
 
 .modal-panel {

@@ -463,7 +463,7 @@
 }
 
 .gross-maintenance-table td:first-child .gross-quantity-warning {
-  color: var(--danger, #c2413b);
+  color: var(--danger);
   font-size: 10px;
 }
 

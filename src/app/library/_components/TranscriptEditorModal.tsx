@@ -4,6 +4,7 @@ import { WorkbenchSelect } from "@/components/WorkbenchSelect";
 
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { History, Save } from "lucide-react";
+import { useFeedback } from "@/components/FeedbackProvider";
 import type { TranscriptVersion } from "@/lib/types";
 import { LibraryEditorModal } from "./LibraryEditorModal";
 
@@ -28,15 +29,25 @@ export const TranscriptEditorModal = memo(function TranscriptEditorModal({
   onRestore,
   onSave
 }: TranscriptEditorModalProps) {
+  const { confirm } = useFeedback();
   const [selectedVersionId, setSelectedVersionId] = useState(versions[0]?.id || "");
   const initialTranscriptRef = useRef(activeTranscript);
   const dirty = activeTranscript !== initialTranscriptRef.current;
   const disabled = restoring || busy === "save-transcript";
   const handleClose = useCallback(() => {
     if (disabled) return;
-    if (dirty && !window.confirm("转写稿还有未保存修改，确定关闭吗？")) return;
-    onClose();
-  }, [disabled, dirty, onClose]);
+    if (!dirty) {
+      onClose();
+      return;
+    }
+    void confirm({
+      title: "放弃未保存修改",
+      body: "转写稿还有未保存修改，确定关闭吗？",
+      confirmLabel: "不保存并关闭"
+    }).then((accepted) => {
+      if (accepted) onClose();
+    });
+  }, [confirm, disabled, dirty, onClose]);
 
   useEffect(() => {
     if (!versions.some((version) => version.id === selectedVersionId)) {
