@@ -34,10 +34,17 @@ export const WriterHistoryPanel = memo(function WriterHistoryPanel({
   const searchRef = useRef<HTMLInputElement>(null);
   const projects = useMemo(() => groupWriterHistoryProjects(drafts), [drafts]);
   const normalized = query.trim().toLocaleLowerCase("zh-CN");
-  const visible = projects.filter((project) => project.sessions.some((session) => session.versions.some((draft) =>
-    [project.title, draft.title, reference(draft), draft.version?.instruction].join(" ").toLocaleLowerCase("zh-CN").includes(normalized))));
-  const selected = visible.filter((project) => selectedIds.includes(project.id))
-    .flatMap((project) => project.sessions.flatMap((session) => session.versions));
+  const visible = useMemo(() => {
+    if (!normalized) return projects;
+    return projects.filter((project) => project.sessions.some((session) => session.versions.some((draft) =>
+      [project.title, draft.title, reference(draft), draft.version?.instruction].join(" ").toLocaleLowerCase("zh-CN").includes(normalized))));
+  }, [normalized, projects]);
+  const selected = useMemo(() => {
+    if (!selectedIds.length) return [];
+    const selectedSet = new Set(selectedIds);
+    return visible.filter((project) => selectedSet.has(project.id))
+      .flatMap((project) => project.sessions.flatMap((session) => session.versions));
+  }, [selectedIds, visible]);
   const locked = Boolean(busy);
 
   async function openProject(draft: DraftSummary) {

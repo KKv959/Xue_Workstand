@@ -51,6 +51,26 @@ test("候选指纹覆盖源码、依赖、配置、环境和工具版本，拒�
   assert.equal((await helpers.releaseInputs(root, {
     CUSTOM: "one", CODEX_TOOL_CALL_ID: "next-call", CODEX_THREAD_ID: "next-thread", npm_lifecycle_event: "remote:deploy", npm_lifecycle_script: "node scripts/remote-server.mjs deploy"
   }, "10")).fingerprint, current.fingerprint);
+  assert.equal((await helpers.releaseInputs(root, {
+    CUSTOM: "one",
+    ANTIGRAVITY_CONVERSATION_ID: "conv-1",
+    ANTIGRAVITY_CSRF_TOKEN: "tok-1",
+    CLAUDE_CODE_SESSION: "sess-1",
+    TERM_SESSION_ID: "term-1",
+    TMPDIR: "/var/folders/tmp-a",
+    SSH_AUTH_SOCK: "/tmp/sock-a"
+  }, "10")).dependencyFingerprint, current.dependencyFingerprint);
+  const ttyToolchain = `11.12.1\n${JSON.stringify({ registry: "https://registry.npmmirror.com", color: true, progress: true, editor: "vim" })}`;
+  const pipeToolchain = `11.12.1\n${JSON.stringify({ registry: "https://registry.npmmirror.com", color: false, progress: false, editor: "vi" })}`;
+  const changedRegistryToolchain = `11.12.1\n${JSON.stringify({ registry: "https://registry.npmjs.org", color: false, progress: false })}`;
+  assert.equal(
+    (await helpers.releaseInputs(root, { CUSTOM: "one" }, ttyToolchain)).dependencyFingerprint,
+    (await helpers.releaseInputs(root, { CUSTOM: "one" }, pipeToolchain)).dependencyFingerprint
+  );
+  assert.notEqual(
+    (await helpers.releaseInputs(root, { CUSTOM: "one" }, changedRegistryToolchain)).dependencyFingerprint,
+    (await helpers.releaseInputs(root, { CUSTOM: "one" }, pipeToolchain)).dependencyFingerprint
+  );
   assert.notEqual((await helpers.releaseInputs(root, { CUSTOM: "two" }, "10")).fingerprint, current.fingerprint);
   assert.notEqual((await helpers.releaseInputs(root, { CUSTOM: "one" }, "11")).fingerprint, current.fingerprint);
   assert.notEqual((await helpers.releaseInputs(root, { CUSTOM: "one" }, "11")).dependencyFingerprint, current.dependencyFingerprint);

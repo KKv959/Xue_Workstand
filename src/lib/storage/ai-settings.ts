@@ -11,7 +11,8 @@ export function validateAiSettings(value: unknown): AiSettings {
   const result = aiSettingsSchema.safeParse(value);
   if (!result.success) throw new Error(`AI 配置格式无效：${result.error.issues[0]?.message}`);
   const overrides = Object.fromEntries(Object.entries(result.data.overrides).map(([id, config]) => {
-    const { source: _source, ...relayConfig } = config;
+    const relayConfig = { ...config };
+    delete relayConfig.source;
     return [id, relayConfig];
   })) as AiSettings["overrides"];
   for (const [id, config] of Object.entries(overrides)) {

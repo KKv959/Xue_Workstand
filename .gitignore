@@ -32,9 +32,12 @@ style-library
 # 业务交付、转写稿和个人风格资料仅保留本地
 /deliverables/
 /OiiOii三张风格卡/
+/web-articles/
 
 # Root-level local documents and UI experiment artifacts
 /*.docx
+/*.xlsx
+/*.ndjson
 /.tmp-*.png
 /]+.js
 /.impeccable/

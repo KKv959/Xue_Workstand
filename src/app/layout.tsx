@@ -1,8 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { AppProviders } from "@/components/AppProviders";
 import { AppModeGuard } from "@/components/AppModeGuard";
-import { AppNav } from "@/components/AppNav";
-import { MobileAppChrome } from "@/components/MobileAppChrome";
+import { AppChrome } from "@/components/AppChrome";
 import { getAppMode } from "@/lib/app-mode";
 import "./globals.css";
 
@@ -10,6 +9,13 @@ const skinBootstrapScript = `
   try {
     if (window.localStorage.getItem("content-workbench-skin") === "shinigami") {
       document.documentElement.dataset.skin = "shinigami";
+      if (!document.getElementById("shinigami-skin-css")) {
+        var link = document.createElement("link");
+        link.id = "shinigami-skin-css";
+        link.rel = "stylesheet";
+        link.href = "/skins/shinigami.css";
+        document.head.appendChild(link);
+      }
     }
   } catch (_) {
     // 本地偏好不可用时继续使用默认皮肤。
@@ -57,8 +63,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <AppProviders appMode={appMode} buildId={buildId}>
           <AppModeGuard appMode={appMode} />
           <div className="app-shell">
-            <AppNav appMode={appMode} />
-            <MobileAppChrome appMode={appMode} />
+            <AppChrome appMode={appMode} />
             <main className="main-content" id="main-content">
               {children}
             </main>

@@ -6,9 +6,20 @@ import { createUrlPreprocessor } from "./platform-links";
 import { platforms } from "./types";
 import { writeCopyInputSchema } from "./write-validation";
 
+const httpUrlRefine = (value: string) => /^https?:\/\//i.test(value);
+
 const urlSchema = z.preprocess(
   createUrlPreprocessor(),
-  z.string().url("链接格式不正确，请粘贴完整的 http(s) 地址。")
+  z.string()
+    .url("链接格式不正确，请粘贴完整的 http(s) 地址。")
+    .refine(httpUrlRefine, "链接格式不正确，请粘贴完整的 http(s) 地址。")
+);
+
+const videoUrlSchema = z.preprocess(
+  createUrlPreprocessor({ kind: "video" }),
+  z.string()
+    .url("链接格式不正确，请粘贴完整的 http(s) 地址。")
+    .refine(httpUrlRefine, "链接格式不正确，请粘贴完整的 http(s) 地址。")
 );
 
 const writeCopySchema = z.object({
@@ -87,7 +98,7 @@ const engagementSchema = z.object({
     }),
     z.object({
       sourceType: z.literal("url"),
-      url: urlSchema,
+      url: videoUrlSchema,
       ...engagementOptionsSchema
     }),
     z.object({
@@ -133,7 +144,7 @@ const singleVideoTranscribeSchema = z.object({
   inputSummary: z.string().optional(),
   href: z.string().optional(),
   input: z.object({
-    url: urlSchema,
+    url: videoUrlSchema,
     titleHint: z.string().optional()
   })
 });

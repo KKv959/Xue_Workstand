@@ -12,18 +12,20 @@ import {
 export function RefreshLogMenu({
   error,
   loading,
-  logs
+  logs,
+  onOpen
 }: {
   error: string;
   loading: boolean;
   logs: RefreshLogEntry[];
+  onOpen?: () => void;
 }) {
   const latestLog = logs[0];
   const latestTime = latestLog ? formatLogTime(latestLog.at) : "";
 
   return (
     <div className="douyin-hotlist-refresh-log">
-      <DialogTrigger>
+      <DialogTrigger onOpenChange={(open) => { if (open) onOpen?.(); }}>
         <Button
           aria-label={latestTime ? `查看刷新日志，上次 ${latestTime}` : "查看刷新日志"}
           className="btn douyin-hotlist-refresh-log-trigger"

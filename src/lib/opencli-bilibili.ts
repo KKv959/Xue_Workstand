@@ -18,7 +18,7 @@ import {
 } from "./opencli-runtime";
 import { extractBilibiliUid, extractBvid } from "./platform-links";
 import { Account, CollectOrder, Video } from "./types";
-import { nowIso, safeSegment, shortHash, toNumber } from "./utils";
+import { isAbortError, nowIso, safeSegment, shortHash, toNumber } from "./utils";
 import {
   containsPlatformUserMention,
   firstNumber,
@@ -787,10 +787,21 @@ function normalizeBilibiliPublicFields(fields: Record<string, unknown>) {
   };
 }
 
+function isAllowedShortHost(url: string, host: string) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const hostname = parsed.hostname.toLowerCase();
+    return hostname === host || hostname.endsWith(`.${host}`);
+  } catch {
+    return false;
+  }
+}
+
 async function resolveBilibiliVideoUrl(url: string, options: OpenCliTimingOptions = {}) {
   const directBvid = extractBvid(url);
   if (directBvid) return url;
-  if (!/b23\.tv/i.test(url)) return url;
+  if (!isAllowedShortHost(url, "b23.tv")) return url;
 
   try {
     const response = await fetchWithTimeout(url, {
@@ -1056,11 +1067,6 @@ async function runBilibiliSubtitleCommand(args: string[], errors: unknown[], opt
     errors.push(error);
     return "";
   }
-}
-
-function isAbortError(error: unknown, signal?: AbortSignal) {
-  if (signal?.aborted) return true;
-  return error instanceof Error && (error.name === "AbortError" || /任务已停止|aborted/i.test(error.message));
 }
 
 function isBilibiliSubtitleMissingError(error: unknown) {

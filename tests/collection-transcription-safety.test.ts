@@ -7,6 +7,7 @@ import ts from "typescript";
 import { openCliRows, parseJsonish } from "../src/lib/opencli-runtime";
 import { buildDouyinBatchStatsExtractJs } from "../src/lib/opencli-douyin-scripts";
 import { assertPublicHttpUrl } from "../src/lib/public-http-url";
+import { createAbortError, isAbortError, throwIfAborted } from "../src/lib/utils";
 import type { BatchTranscribeInput } from "../src/lib/batch-transcribe";
 import type { CollectAccountInput } from "../src/lib/account-collection";
 import type { Account, BatchTranscribeResult, CollectResult, Video } from "../src/lib/types";
@@ -19,7 +20,10 @@ function load<T>(file: string, mocks: Record<string, unknown>, extra = "", env =
   vm.runInNewContext(ts.transpileModule(readFileSync(file, "utf8") + "\n" + extra, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true }
   }).outputText, { exports, Buffer, process: { env }, AbortSignal, URL, console,
-    require: (name: string) => mocks[name] ?? (["util", "path", "os", "crypto", "net"].includes(name) ? require(name) : {})
+    require: (name: string) => {
+      if (name === "./utils") return { createAbortError, isAbortError, throwIfAborted, ...(mocks[name] as Record<string, unknown> | undefined) };
+      return mocks[name] ?? (["util", "path", "os", "crypto", "net"].includes(name) ? require(name) : {});
+    }
   });
   return exports as T;
 }
@@ -37,7 +41,8 @@ test("显式批量 IDs 先去重并筛选未转写项，再应用上限", async 
   const videos = [video("done", true), video("a"), video("b")];
   const batch = load<{ runBatchTranscribe(input: BatchTranscribeInput): Promise<BatchTranscribeResult> }>("src/lib/batch-transcribe.ts", {
     "./storage": { resolveAccount: async () => account, getAccountSummary: async () => ({ ...account, videos }) },
-    "./transcription": { transcribeVideo: async ({ videoId }: { videoId: string }) => { called.push(videoId); return { video: video(videoId, true), usedProvider: "stub" }; } }
+    "./transcription": { transcribeVideo: async ({ videoId }: { videoId: string }) => { called.push(videoId); return { video: video(videoId, true), usedProvider: "stub" }; } },
+    "./utils": { createAbortError, isAbortError, throwIfAborted }
   });
   const result = await batch.runBatchTranscribe({ platform: "bilibili", accountId: account.id, limit: 1, videoIds: ["done", "a", "a", "b"] });
   assert.equal(result.requested, 1);
@@ -70,7 +75,8 @@ test("本地 ASR 保存冲突保留 409 且不标记旧稿失败", async () => {
     child_process: { execFile: () => { throw new Error("禁止真实进程"); } },
     fs: { promises: { rm: async () => {} } },
     "./storage": { getVideo: async () => ({ account, video: video("a", true) }), getTranscriptSnapshot: async () => ({ revision: "old" }), saveTranscript: async () => { throw conflict; }, markTranscriptFailed: async () => { marked++; } },
-    "./transcript-cleaning": { cleanTranscriptText: async () => ({ text: "新稿" }) }
+    "./transcript-cleaning": { cleanTranscriptText: async () => ({ text: "新稿" }) },
+    "./utils": { createAbortError, isAbortError, throwIfAborted }
   }, "prepareAudioForVolcengine = async () => ({ mediaPath: '/virtual.wav', timings: [] }); transcribeWithVolcengine = async () => ({ text: '新稿', timings: [] });");
   await assert.rejects(transcription.transcribeVideo({ platform: "douyin", accountId: "test", videoId: "a", mediaPath: "/virtual.wav" }), (error) => error === conflict);
   assert.equal(marked, 0);

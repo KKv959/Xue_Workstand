@@ -10,7 +10,7 @@ const ROUTE_INTENT_DELAY_MS = 120;
 export const navPrefetch = false;
 
 /** 导航意图：悬停预热目标页，点击后 200ms 仍未完成才显示进度条。 */
-export function useNavIntent(activeHref?: string) {
+export function useNavIntent(activeHref?: string, intentDelayMs = ROUTE_INTENT_DELAY_MS) {
   const router = useRouter();
   const pathname = usePathname();
   const pendingTimerRef = useRef<number | null>(null);
@@ -67,8 +67,8 @@ export function useNavIntent(activeHref?: string) {
         window.clearTimeout(timeout);
         if (prewarmControllerRef.current === controller) prewarmControllerRef.current = null;
       }
-    }, ROUTE_INTENT_DELAY_MS);
-  }, [cancelPrewarm, pathname, router]);
+    }, intentDelayMs);
+  }, [cancelPrewarm, intentDelayMs, pathname, router]);
 
   useEffect(() => () => {
     cancelPrewarm();

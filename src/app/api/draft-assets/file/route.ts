@@ -13,7 +13,8 @@ export async function GET(request: Request) {
     return new Response(file.bytes as unknown as BodyInit, {
       headers: {
         "Content-Type": file.contentType,
-        "Cache-Control": "no-store"
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff"
       }
     });
   } catch (error) {

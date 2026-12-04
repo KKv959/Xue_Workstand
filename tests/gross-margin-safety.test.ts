@@ -442,3 +442,57 @@ test("维护项目独立持久化；导出与补选读取同一项目表，保�
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test("B站模板解析忽略当前播放量行，未获取不报错且数值不泄漏为目标播放量", async () => {
+  const saved: Array<{ targetStats: Record<string, number | undefined> }> = [];
+  const route = load<typeof import("../src/app/api/gross-margin/route")>("src/app/api/gross-margin/route.ts", {
+    zod: { z }, "@/lib/api-route": apiRoute, "@/lib/gross-margin-monitor-template": {}, "@/lib/gross-margin-refresh": {},
+    "@/lib/storage/gross-margin-projects": { getGrossMarginProjectSource: async () => ({ month: "2026-10", orders: [], stale: false }) },
+    "@/lib/gross-margin-projects": grossMarginProjects, "@/lib/platform-links": platformLinks, "@/lib/utils": utils,
+    "@/lib/gross-margin-calculator": { parseGrossMarginAmount, parseGrossMarginMetric },
+    "@/lib/storage": {
+      getGrossMarginLibrary: async () => ({}),
+      upsertGrossMarginMonitorRecord: async (input: { targetStats: Record<string, number | undefined> }) => {
+        saved.push(input);
+        return { id: "bilibili-test", ...input };
+      }
+    }
+  });
+  const post = (body: unknown) => route.POST(new Request("http://localhost/api/gross-margin", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+  }));
+
+  const unacquired = await post({
+    action: "saveMonitorRecord",
+    platform: "bilibili",
+    accountName: "测试UP",
+    videoUrl: "https://www.bilibili.com/video/BV12Vpt62ERk",
+    sourceText: [
+      "【B站】",
+      "账号：测试UP",
+      "视频标题：点赞：这是一个测试标题",
+      "当前播放量：未获取",
+      "播放量（正常通道）：10万",
+      "点赞：500"
+    ].join("\n")
+  });
+  assert.equal(unacquired.status, 200);
+  assert.deepEqual(structuredClone(saved[0].targetStats), { play: 100000, like: 500 });
+
+  const noPlayTarget = await post({
+    action: "saveMonitorRecord",
+    platform: "bilibili",
+    accountName: "测试UP",
+    videoUrl: "https://www.bilibili.com/video/BV12Vpt62ERk",
+    sourceText: [
+      "【B站】",
+      "账号：测试UP",
+      "当前播放量：50000",
+      "播放量（正常通道）：/",
+      "点赞：300"
+    ].join("\n"),
+    targetStats: { like: 300 }
+  });
+  assert.equal(noPlayTarget.status, 200);
+  assert.deepEqual(structuredClone(saved[1].targetStats), { like: 300 });
+});

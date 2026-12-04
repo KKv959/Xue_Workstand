@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { isLocalSameOriginRequest } from "../src/lib/api-route";
+import { detectVideoPlatform } from "../src/lib/platform-links";
 import { getServiceModeStatus, isLocalServiceRequest, serviceModeCommand, serviceModePlist, switchServiceMode } from "../src/lib/service-mode";
 
 test("服务控制只接受本机 3000 页面，拒绝跨站、资料桥和其他端口", () => {
@@ -48,4 +50,21 @@ test("切换任务只运行一次，路径中的 XML 字符正确转义", () => 
   assert.match(plist, /<key>KeepAlive<\/key><false\/>/);
   assert.match(plist, /project &lt;a&amp;b&gt;/);
   assert.ok(!plist.includes("project <a&b>"));
+});
+
+test("本机守卫拒绝反代头与畸形 Host，非白名单 URL 不按查询串误判为平台视频", () => {
+  const url = "http://127.0.0.1:3000/api/ai-settings";
+  assert.equal(isLocalSameOriginRequest(new Request(url, { method: "PUT", headers: { origin: "http://127.0.0.1:3000" } })), true);
+  for (const header of ["cf-connecting-ip", "cf-ray", "x-forwarded-for", "x-forwarded-host", "forwarded"]) {
+    const req = new Request(url, { method: "PUT", headers: { origin: "http://127.0.0.1:3000", [header]: "1.2.3.4" } });
+    assert.equal(isLocalSameOriginRequest(req), false, header);
+    assert.equal(isLocalServiceRequest(req), false, header);
+  }
+  const badHostReq = new Request(url, { method: "PUT", headers: { host: "bad host:invalid", origin: "http://127.0.0.1:3000" } });
+  assert.equal(isLocalSameOriginRequest(badHostReq), false);
+  assert.equal(isLocalServiceRequest(badHostReq), false);
+  assert.equal(detectVideoPlatform("http://127.0.0.1:4444/internal?b23.tv"), null);
+  assert.equal(detectVideoPlatform("http://127.0.0.1:4444/internal?v.douyin.com"), null);
+  assert.equal(detectVideoPlatform("https://b23.tv/abc123"), "bilibili");
+  assert.equal(detectVideoPlatform("https://v.douyin.com/abc123/"), "douyin");
 });

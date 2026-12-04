@@ -104,12 +104,32 @@ function getErrorStatus(error: unknown) {
 }
 
 const LOCAL_HOSTNAMES = ["localhost", "127.0.0.1", "[::1]"];
+const REVERSE_PROXY_HEADERS = [
+  "cf-connecting-ip",
+  "cf-ray",
+  "cf-visitor",
+  "forwarded",
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "x-real-ip",
+  "x-workspace-app-mode"
+];
+
+export function hasReverseProxyHeaders(request: Request) {
+  return REVERSE_PROXY_HEADERS.some((header) => request.headers.has(header));
+}
 
 // 公网入口没有登录：写入模型授权或系统配置的接口只接受本机同源页面发起的请求。
 export function isLocalSameOriginRequest(request: Request) {
-  const url = new URL(request.url);
-  const host = new URL(`http://${request.headers.get("host") || url.host}`);
-  return request.headers.get("origin") === host.origin &&
-    LOCAL_HOSTNAMES.includes(host.hostname) &&
-    LOCAL_HOSTNAMES.includes(url.hostname);
+  if (hasReverseProxyHeaders(request)) return false;
+  try {
+    const url = new URL(request.url);
+    const host = new URL(`http://${request.headers.get("host") || url.host}`);
+    return request.headers.get("origin") === host.origin &&
+      LOCAL_HOSTNAMES.includes(host.hostname) &&
+      LOCAL_HOSTNAMES.includes(url.hostname);
+  } catch {
+    return false;
+  }
 }

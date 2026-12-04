@@ -1,11 +1,6 @@
 .mobile-top-bar,
 .mobile-tab-bar,
-.mobile-library-nav,
-.mobile-writer-steps {
-  display: none;
-}
-
-.writer-history-mobile-toggle {
+.mobile-library-nav {
   display: none;
 }
 

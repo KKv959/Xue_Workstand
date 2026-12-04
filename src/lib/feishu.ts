@@ -1,7 +1,7 @@
 import { execFile, spawn } from "child_process";
 import { promisify } from "util";
 import { extractLinksFromInput } from "./platform-links";
-import { clampText } from "./utils";
+import { clampText, isAbortError, throwIfAborted } from "./utils";
 
 const execFileAsync = promisify(execFile);
 const HIDDEN_CHILD_PROCESS_OPTIONS = { windowsHide: true };
@@ -184,18 +184,6 @@ async function fetchFeishuDocument(
   }
 }
 
-function throwIfAborted(signal?: AbortSignal) {
-  if (!signal?.aborted) return;
-  const error = new Error("任务已停止");
-  error.name = "AbortError";
-  throw error;
-}
-
-function isAbortError(error: unknown, signal?: AbortSignal) {
-  if (signal?.aborted) return true;
-  return error instanceof Error && (error.name === "AbortError" || /AbortError|aborted|任务已停止/i.test(error.message));
-}
-
 function spawnWithInput(command: string, args: string[], input: string, options: { maxBuffer: number; timeout: number }) {
   return new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
     const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
@@ -294,7 +282,7 @@ function isFeishuDocUrl(url: string) {
 
 const FEISHU_DOMAIN_URL_PATTERN =
   /(?:[a-z0-9-]+\.)*(?:feishu\.cn|larksuite\.com|feishu-boe\.cn)\/[^\s<>"']+/gi;
-const WRAPPED_FEISHU_TOKEN_PATTERN = /^[A-Za-z0-9%=_+-]{20,180}\.[a-f0-9]{24,128}$/i;
+const WRAPPED_FEISHU_TOKEN_PATTERN = /^[A-Za-z0-9][A-Za-z0-9%=_+-]{19,179}\.[a-f0-9]{24,128}$/i;
 const NAMED_FEISHU_TOKEN_PATTERN = /^(?:docxcn|doxcn|doccn|wikcn)[A-Za-z0-9_-]{8,}$/i;
 
 function collectFeishuInputVariants(input: string) {

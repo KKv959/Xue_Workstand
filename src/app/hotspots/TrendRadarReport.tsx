@@ -5,20 +5,21 @@ import Link from "next/link";
 import { ExternalLink, RefreshCw } from "lucide-react";
 import { WorkbenchSelect } from "@/components/WorkbenchSelect";
 import { useScopedTasks } from "@/components/TaskProvider";
-import { getTrendRadarNativeStatus } from "@/lib/client";
+import { getCachedTrendRadarNativeStatus, getTrendRadarNativeStatus } from "@/lib/client";
 import { trendRadarSettingsSchema, type TrendRadarSettings, type TrendRadarNativeStatus } from "@/lib/trendradar-native-types";
 import "./trendradar-report.css";
 import { integrateReport } from "./report-embed";
 
 export default function TrendRadarReport() {
   const tasks = useScopedTasks({ href: "/hotspots", kinds: ["hotspot-refresh"] });
-  const [state, setState] = useState<TrendRadarNativeStatus | null>(null);
-  const [settings, setSettings] = useState<TrendRadarSettings>(() => trendRadarSettingsSchema.parse({}));
+  const [state, setState] = useState<TrendRadarNativeStatus | null>(() => getCachedTrendRadarNativeStatus());
+  const [settings, setSettings] = useState<TrendRadarSettings>(() => getCachedTrendRadarNativeStatus()?.defaults || trendRadarSettingsSchema.parse({}));
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !getCachedTrendRadarNativeStatus());
   const [starting, setStarting] = useState(false);
   const [revision, setRevision] = useState(0);
-  const restored = useRef(false);
+  const restored = useRef(Boolean(getCachedTrendRadarNativeStatus()));
+  const observedJobKeyRef = useRef<string | null>(null);
   const [readingView, setReadingView] = useState<"analysis" | "sources">("analysis");
   const frameRef = useRef<HTMLIFrameElement>(null);
   useEffect(() => {
@@ -30,15 +31,28 @@ export default function TrendRadarReport() {
   const active = tasks.activeJobs[0];
   const job = active || tasks.recentJobs[0];
   const jobKey = job ? `${job.id}:${job.status}:${job.dataRevision || 0}` : "";
+  const [refreshTrigger, setRefreshTrigger] = useState(0);
+  useEffect(() => {
+    if (tasks.loading) return;
+    if (observedJobKeyRef.current === null) {
+      observedJobKeyRef.current = jobKey;
+      return;
+    }
+    if (jobKey && jobKey !== observedJobKeyRef.current) {
+      observedJobKeyRef.current = jobKey;
+      if (!active) setRefreshTrigger((value) => value + 1);
+    }
+  }, [active, jobKey, tasks.loading]);
   useEffect(() => {
     const controller = new AbortController();
-    getTrendRadarNativeStatus(controller.signal).then(value => {
+    const force = revision > 0 || refreshTrigger > 0;
+    getTrendRadarNativeStatus(controller.signal, { force }).then(value => {
       setState(value); setError("");
       if (!restored.current) { setSettings(value.defaults); restored.current = true; }
     }).catch(reason => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "读取报告失败"); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [jobKey, revision]);
+  }, [refreshTrigger, revision]);
   async function generate() {
     setStarting(true); setError("");
     try {

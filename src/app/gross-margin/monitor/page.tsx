@@ -2,7 +2,7 @@
 
 import { Button, Menu, MenuItem, MenuTrigger, Popover } from "react-aria-components";
 import { WorkbenchSelect } from "@/components/WorkbenchSelect";
-import { Suspense, useEffect, useMemo, useRef, useState, type WheelEvent } from "react";
+import { Suspense, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
@@ -32,6 +32,7 @@ import { useFeedback } from "@/components/FeedbackProvider";
 import { useScopedTasks } from "@/components/TaskProvider";
 import {
   deleteGrossMarginMonitorRecord,
+  getCachedGrossMarginLibrary,
   getGrossMarginLibrary,
   refreshGrossMarginLibraryCache,
   refreshGrossMarginMonitorRecord,
@@ -67,12 +68,18 @@ function GrossMarginMonitorPageContent() {
   });
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const [library, setLibrary] = useState<GrossMarginLibrary | null>(null);
+  const [library, setLibrary] = useState<GrossMarginLibrary | null>(() => getCachedGrossMarginLibrary());
   useGrossMarginAccountRefresh(library, setLibrary);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !getCachedGrossMarginLibrary());
   const projects = useGrossMarginProjects();
   const [busy, setBusy] = useState("");
+  const busyRef = useRef("");
+  busyRef.current = busy;
+  const activeJobsLengthRef = useRef(0);
+  activeJobsLengthRef.current = activeJobs.length;
+  const activeRefreshJobIdRef = useRef("");
   const [now, setNow] = useState(() => Date.now());
+  const cardGridRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     // 只更新数据时效的展示，不触发采集；所有卡片共用一个时钟。
@@ -84,8 +91,16 @@ function GrossMarginMonitorPageContent() {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", updateNow);
     };
-  }, [library]);
-  const accountFilter = searchParams.get("q") || "";
+  }, []);
+  const urlAccountFilter = searchParams.get("q") || "";
+  const [accountFilter, setAccountFilter] = useState(urlAccountFilter);
+  const searchSyncTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    setAccountFilter(urlAccountFilter);
+  }, [urlAccountFilter]);
+  useEffect(() => () => {
+    if (searchSyncTimerRef.current !== null) window.clearTimeout(searchSyncTimerRef.current);
+  }, []);
   const sortByAccount = searchParams.get("sort") === "account";
   const rawSelectedAccount = searchParams.get("account") || "all";
   const selectedAccount = rawSelectedAccount === "all" ? "all" : normalizeGrossMarginAccountName(rawSelectedAccount);
@@ -94,6 +109,7 @@ function GrossMarginMonitorPageContent() {
   const dateToFilter = parseDateFilter(searchParams.get("to"));
   const [deleteTarget, setDeleteTarget] = useState<GrossMarginMonitorRecord | null>(null);
   const [activeRefreshJobId, setActiveRefreshJobId] = useState("");
+  activeRefreshJobIdRef.current = activeRefreshJobId;
   const startingRefreshRef = useRef(false);
   const lastAutomaticAttemptRef = useRef(0);
   const syncedRefreshDataRevisionsRef = useRef<Map<string, number>>(new Map());
@@ -190,6 +206,42 @@ function GrossMarginMonitorPageContent() {
       window.history.replaceState(null, "", nextHref);
     }
   }
+  const updateFiltersRef = useRef(updateFilters);
+  updateFiltersRef.current = updateFilters;
+
+  const handleAccountFilterChange = useCallback((value: string) => {
+    setAccountFilter(value);
+    if (searchSyncTimerRef.current !== null) window.clearTimeout(searchSyncTimerRef.current);
+    searchSyncTimerRef.current = window.setTimeout(() => {
+      searchSyncTimerRef.current = null;
+      updateFiltersRef.current({ q: value });
+    }, 250);
+  }, []);
+
+  useEffect(() => {
+    const grid = cardGridRef.current;
+    if (!grid) return;
+    const onWheel = (event: globalThis.WheelEvent) => {
+      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      if (grid.scrollWidth <= grid.clientWidth) return;
+      grid.scrollLeft += event.deltaY;
+      event.preventDefault();
+    };
+    grid.addEventListener("wheel", onWheel, { passive: false });
+    return () => grid.removeEventListener("wheel", onWheel);
+  }, [records.length, loading]);
+
+  const projectOrdersByAccount = useMemo(() => {
+    const orders = projects.source?.orders || [];
+    const map = new Map<string, GrossMarginProjectOrder[]>();
+    for (const record of sortedRecords) {
+      const key = `${record.platform}:${normalizeGrossMarginAccountName(record.accountName)}`;
+      if (!map.has(key)) {
+        map.set(key, findGrossMarginProjectOrders(orders, record.platform, record.accountName));
+      }
+    }
+    return map;
+  }, [projects.source?.orders, sortedRecords]);
 
   useEffect(() => {
     if (!trackedRefreshJob || !["queued", "running"].includes(trackedRefreshJob.status)) return;
@@ -289,8 +341,8 @@ function GrossMarginMonitorPageContent() {
     } finally { startingRefreshRef.current = false; }
   }
 
-  async function handleRefreshOne(recordId: string) {
-    if (busy || startingRefreshRef.current || activeRefreshJobId || activeJobs.length) return;
+  const handleRefreshOne = useCallback(async (recordId: string) => {
+    if (busyRef.current || startingRefreshRef.current || activeRefreshJobIdRef.current || activeJobsLengthRef.current) return;
     startingRefreshRef.current = true;
     setBusy(`refresh-${recordId}`);
     try {
@@ -311,9 +363,9 @@ function GrossMarginMonitorPageContent() {
       startingRefreshRef.current = false;
       setBusy("");
     }
-  }
+  }, [notify]);
 
-  async function handleDelete(recordId: string) {
+  const handleDelete = useCallback(async (recordId: string) => {
     setBusy(`delete-${recordId}`);
     try {
       const result = await deleteGrossMarginMonitorRecord(recordId);
@@ -325,9 +377,9 @@ function GrossMarginMonitorPageContent() {
     } finally {
       setBusy("");
     }
-  }
+  }, [notify]);
 
-  async function handleUpdatePlayTarget(recordId: string, target: number) {
+  const handleUpdatePlayTarget = useCallback(async (recordId: string, target: number) => {
     setBusy(`play-target-${recordId}`);
     try {
       const result = await updateGrossMarginMonitorPlayTarget(recordId, target);
@@ -339,9 +391,9 @@ function GrossMarginMonitorPageContent() {
     } finally {
       setBusy("");
     }
-  }
+  }, [notify]);
 
-  async function handleUpdatePlayCurrent(recordId: string, current: number) {
+  const handleUpdatePlayCurrent = useCallback(async (recordId: string, current: number) => {
     setBusy(`play-current-${recordId}`);
     try {
       const result = await updateGrossMarginMonitorPlayCurrent(recordId, current);
@@ -353,9 +405,9 @@ function GrossMarginMonitorPageContent() {
     } finally {
       setBusy("");
     }
-  }
+  }, [notify]);
 
-  async function handleUpdateMustFireCurrent(recordId: string, current: number, revision: number) {
+  const handleUpdateMustFireCurrent = useCallback(async (recordId: string, current: number, revision: number) => {
     setBusy(`must-fire-${recordId}`);
     try {
       const result = await updateGrossMarginMonitorMustFireCurrent(recordId, current, revision);
@@ -367,9 +419,9 @@ function GrossMarginMonitorPageContent() {
     } finally {
       setBusy("");
     }
-  }
+  }, [notify]);
 
-  async function handleUpdateProject(recordId: string, orderId: string | undefined, revision: number, projectName?: string) {
+  const handleUpdateProject = useCallback(async (recordId: string, orderId: string | undefined, revision: number, projectName?: string) => {
     setBusy(`project-${recordId}`);
     try {
       const result = await updateGrossMarginMonitorProject(recordId, orderId, revision, projectName);
@@ -380,20 +432,20 @@ function GrossMarginMonitorPageContent() {
       notify({ tone: "error", message: error instanceof Error ? error.message : "保存维护项目失败，请重试" });
       return false;
     } finally { setBusy(""); }
-  }
+  }, [notify]);
 
   useEffect(() => {
     if (projects.error) notify({ tone: "error", message: projects.error });
   }, [notify, projects.error]);
 
-  async function handleCopyDifference(record: GrossMarginMonitorRecord) {
+  const handleCopyDifference = useCallback(async (record: GrossMarginMonitorRecord) => {
     try {
       await navigator.clipboard.writeText(buildMonitorDifferenceText(record));
       notify({ tone: "success", message: "差额文案已复制" });
     } catch (error) {
       notify({ tone: "error", message: error instanceof Error ? error.message : "复制失败" });
     }
-  }
+  }, [notify]);
 
   return (
     <div className="page gross-margin-page gross-monitor-page">
@@ -420,7 +472,7 @@ function GrossMarginMonitorPageContent() {
                 className="gross-monitor-inline-input"
                 id="gross-monitor-account-filter"
                 name="grossMonitorAccountFilter"
-                onChange={(event) => updateFilters({ q: event.target.value })}
+                onChange={(event) => handleAccountFilterChange(event.target.value)}
                 placeholder="搜索账号或视频"
                 type="search"
                 value={accountFilter}
@@ -472,7 +524,14 @@ function GrossMarginMonitorPageContent() {
             {hasActiveFilters ? (
               <button
                 className="btn subtle compact"
-                onClick={() => updateFilters({ q: "", account: "", project: "", from: "", to: "" })}
+                onClick={() => {
+                  if (searchSyncTimerRef.current !== null) {
+                    window.clearTimeout(searchSyncTimerRef.current);
+                    searchSyncTimerRef.current = null;
+                  }
+                  setAccountFilter("");
+                  updateFilters({ q: "", account: "", project: "", from: "", to: "" });
+                }}
                 type="button"
               >
                 清空
@@ -500,23 +559,27 @@ function GrossMarginMonitorPageContent() {
             <p>没有符合当前筛选条件的监控记录，请调整账号、链接、项目或日期范围。</p>
           </div>
         ) : records.length ? (
-          <div className="gross-monitor-card-grid" onWheel={handleHorizontalWheel}>
-            {sortedRecords.map((record) => (
-              <MonitorCard
-                busy={busy}
-                key={record.id}
-                record={record}
-                projectOrders={findGrossMarginProjectOrders(projects.source?.orders || [], record.platform, record.accountName)}
-                onUpdateProject={handleUpdateProject}
-                now={now}
-                onDelete={setDeleteTarget}
-                onCopy={handleCopyDifference}
-                onRefresh={handleRefreshOne}
-                onUpdateMustFireCurrent={handleUpdateMustFireCurrent}
-                onUpdatePlayCurrent={handleUpdatePlayCurrent}
-                onUpdatePlayTarget={handleUpdatePlayTarget}
-              />
-            ))}
+          <div className="gross-monitor-card-grid" ref={cardGridRef}>
+            {sortedRecords.map((record) => {
+              const orderKey = `${record.platform}:${normalizeGrossMarginAccountName(record.accountName)}`;
+              const cardBusy = busy === "refresh-all" || busy === `refresh-${record.id}` || busy === `delete-${record.id}` ? busy : "";
+              return (
+                <MonitorCard
+                  busy={cardBusy}
+                  key={record.id}
+                  record={record}
+                  projectOrders={projectOrdersByAccount.get(orderKey) || EMPTY_PROJECT_ORDERS}
+                  onUpdateProject={handleUpdateProject}
+                  now={now}
+                  onDelete={setDeleteTarget}
+                  onCopy={handleCopyDifference}
+                  onRefresh={handleRefreshOne}
+                  onUpdateMustFireCurrent={handleUpdateMustFireCurrent}
+                  onUpdatePlayCurrent={handleUpdatePlayCurrent}
+                  onUpdatePlayTarget={handleUpdatePlayTarget}
+                />
+              );
+            })}
           </div>
         ) : (
           <div className="gross-monitor-empty">
@@ -553,13 +616,7 @@ function GrossMarginMonitorFallback() {
   );
 }
 
-function handleHorizontalWheel(event: WheelEvent<HTMLDivElement>) {
-  if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-  const target = event.currentTarget;
-  if (target.scrollWidth <= target.clientWidth) return;
-  target.scrollLeft += event.deltaY;
-  event.preventDefault();
-}
+const EMPTY_PROJECT_ORDERS: GrossMarginProjectOrder[] = [];
 
 function parseDateFilter(value: string | null) {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
@@ -595,7 +652,7 @@ function MonitorAccountAvatar({ recordId }: { recordId: string }) {
   );
 }
 
-function MonitorCard({
+const MonitorCard = memo(function MonitorCard({
   busy,
   record,
   projectOrders,
@@ -624,7 +681,6 @@ function MonitorCard({
   const projectTitle = getGrossMarginMonitorProjectName(record, projectOrders);
   const title = projectTitle || videoTitle;
   const [editingProject, setEditingProject] = useState(false);
-  const showProjectPicker = editingProject || !projectTitle;
   const metrics = getDisplayMetrics(record);
   const overallGap = getOverallGap(record);
   const overallGapTone = getOverallGapTone(overallGap.percent, record.status);
@@ -643,8 +699,6 @@ function MonitorCard({
   const playCurrentInputRef = useRef<HTMLInputElement>(null);
   const playTargetInputRef = useRef<HTMLInputElement>(null);
   const playEditSubmittedRef = useRef(false);
-  const [customProjectName, setCustomProjectName] = useState("");
-  const [customProjectEditing, setCustomProjectEditing] = useState(false);
 
   useEffect(() => {
     if (!editingPlay && playMetric) {
@@ -744,7 +798,7 @@ function MonitorCard({
               </MenuTrigger>
             </span>
             <span className="gross-monitor-project-picker" title={`原视频：${videoTitle}`} onDoubleClick={() => setEditingProject(true)}>
-              {editingProject ? <input aria-label="维护项目名称" autoFocus maxLength={80} placeholder="输入项目名称" defaultValue={projectTitle} onBlur={event => { const value = event.target.value.trim(); if (value) void onUpdateProject(record.id, undefined, record.revision || 0, value).then(saved => { if (saved) setEditingProject(false); }); else setEditingProject(false); }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); if (event.key === "Escape") setEditingProject(false); }} /> : <strong title={projectTitle ? `${projectTitle}｜${videoTitle}` : videoTitle}>{title}</strong>}
+              {editingProject ? <input aria-label="维护项目名称" autoFocus maxLength={80} placeholder="输入项目名称" defaultValue={projectTitle} onBlur={event => { const value = event.target.value.trim(); if (value && value !== projectTitle) void onUpdateProject(record.id, undefined, record.revision || 0, value).then(saved => { if (saved) setEditingProject(false); }); else setEditingProject(false); }} onKeyDown={event => { if (event.key === "Enter") event.currentTarget.blur(); if (event.key === "Escape") setEditingProject(false); }} /> : <strong title={projectTitle ? `${projectTitle}｜${videoTitle}` : videoTitle}>{title}</strong>}
             </span>
           </span>
         </div>
@@ -912,7 +966,7 @@ function MonitorCard({
 
     </article>
   );
-}
+});
 
 function MustFireCurrentEditor({ metric, record, onSave }: {
   metric: GrossMarginMonitorMetric;

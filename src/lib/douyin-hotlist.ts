@@ -47,7 +47,7 @@ import type {
   VideoHotlistTrend
 } from "./types";
 import { extractLinksFromInput } from "./platform-links";
-import { nowIso, shortHash } from "./utils";
+import { isAbortError, nowIso, shortHash, throwIfAborted } from "./utils";
 
 const DEFAULT_WINDOW_KEY = "3d";
 const DEFAULT_WINDOW_DAYS = 3;
@@ -896,13 +896,4 @@ function toDateInputValue(date: Date) {
   return `${year}-${month}-${day}`;
 }
 
-function throwIfAborted(signal?: AbortSignal) {
-  if (!signal?.aborted) return;
-  const error = new Error("任务已停止");
-  error.name = "AbortError";
-  throw error;
-}
 
-function isAbortError(error: unknown) {
-  return error instanceof Error && (error.name === "AbortError" || /aborted|任务已停止/i.test(error.message));
-}

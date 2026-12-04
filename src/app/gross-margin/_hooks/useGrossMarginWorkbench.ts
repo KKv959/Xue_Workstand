@@ -6,6 +6,7 @@ import { getGrossMarginAccountDisplayName, getGrossMarginAccountOptions } from "
 import { copyText } from "@/lib/copy-text";
 import {
   bulkSaveGrossMarginMonitorRecords,
+  getCachedGrossMarginLibrary,
   getGrossMarginLibrary,
   resolveGrossMarginVideoAccount,
   saveGrossMarginMonitorRecord,
@@ -57,13 +58,15 @@ const pricePanelServiceConfigs = GROSS_MARGIN_SERVICE_CONFIGS.filter((config) =>
 
 export function useGrossMarginWorkbench() {
   const { notify } = useFeedback();
-  const [library, setLibrary] = useState<GrossMarginLibrary | null>(null);
+  const cachedLibrary = getCachedGrossMarginLibrary();
+  const initialTable = cachedLibrary?.tables.find((item) => item.platform === "douyin") || cachedLibrary?.tables[0] || null;
+  const [library, setLibrary] = useState<GrossMarginLibrary | null>(cachedLibrary);
   const libraryRef = useRef(library);
   const libraryLoaded = Boolean(library);
   useEffect(() => { libraryRef.current = library; }, [library]);
   useGrossMarginAccountRefresh(library, setLibrary);
-  const [platform, setPlatform] = useState<PlatformKey>("douyin");
-  const [loading, setLoading] = useState(true);
+  const [platform, setPlatform] = useState<PlatformKey>(initialTable?.platform || "douyin");
+  const [loading, setLoading] = useState(!cachedLibrary);
   const [busy, setBusy] = useState<BusyState>("");
   const [accountName, setAccountName] = useState("");
   const [videoUrl, setVideoUrl] = useState("");
@@ -78,8 +81,12 @@ export function useGrossMarginWorkbench() {
   const [quantityInputs, setQuantityInputs] = useState<Record<GrossMarginServiceKind, string>>(
     makeEmptyQuantityInputs
   );
-  const [selectedOptions, setSelectedOptions] = useState<Partial<Record<GrossMarginServiceKind, string>>>({});
-  const [priceInputs, setPriceInputs] = useState<Record<string, string>>({});
+  const [selectedOptions, setSelectedOptions] = useState<Partial<Record<GrossMarginServiceKind, string>>>(() =>
+    initialTable ? makeDefaultSelections(initialTable) : {}
+  );
+  const [priceInputs, setPriceInputs] = useState<Record<string, string>>(() =>
+    initialTable ? makePriceInputs(initialTable) : {}
+  );
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [bulkMonitorModalOpen, setBulkMonitorModalOpen] = useState(false);
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
@@ -151,11 +158,11 @@ export function useGrossMarginWorkbench() {
   );
   const renderedReviewTemplate = useMemo(() => {
     try {
-      return { text: renderGrossMarginReviewTemplate(reviewTemplate.content, reviewTemplateValues), error: "" };
+      return { text: renderGrossMarginReviewTemplate(reviewTemplate.content, reviewTemplateValues, platform), error: "" };
     } catch (error) {
       return { text: "", error: error instanceof Error ? error.message : "文案模板无法渲染" };
     }
-  }, [reviewTemplate, reviewTemplateValues]);
+  }, [platform, reviewTemplate, reviewTemplateValues]);
   const effectiveReviewTemplate = renderedReviewTemplate.text;
   const reviewTemplateLineCount = countTemplateLines(effectiveReviewTemplate || reviewTemplate.content);
   const configuredPriceCount = table?.items.filter((item) =>
@@ -253,6 +260,7 @@ export function useGrossMarginWorkbench() {
 
   function handlePlatformChange(nextPlatform: PlatformKey) {
     clearPrices();
+    setProjectName("");
     setPlatform(nextPlatform);
     const nextTable = tables.find((item) => item.platform === nextPlatform) || null;
     if (!nextTable) return;
@@ -268,6 +276,7 @@ export function useGrossMarginWorkbench() {
   function handleAccountNameChange(rawValue: string) {
     const value = getGrossMarginAccountDisplayName(rawValue);
     if (value === accountNameRef.current) return;
+    if (accountNameRef.current.trim()) setProjectName("");
     clearPrices();
     accountNameRef.current = value;
     setAccountName(value);
@@ -279,7 +288,10 @@ export function useGrossMarginWorkbench() {
   function handleVideoUrlChange(value: string, pasted = false) {
     const nextUrl = normalizeVideoUrlInput(value);
     pastedUrlRef.current = pasted ? nextUrl : "";
-    if (nextUrl !== videoUrl) clearPrices();
+    if (nextUrl !== videoUrl) {
+      if (videoUrl.trim()) setProjectName("");
+      clearPrices();
+    }
     setVideoUrl(nextUrl);
     const nextPlatform = detectVideoPlatform(nextUrl);
     if (nextPlatform && nextPlatform !== platform) handlePlatformChange(nextPlatform);
@@ -397,7 +409,7 @@ export function useGrossMarginWorkbench() {
     let copied = false;
     try {
       // 导出时重新填充当天日期，避免页面跨日停留后复制昨日文案。
-      const reviewText = renderGrossMarginReviewTemplate(reviewTemplate.content, reviewTemplateValues);
+      const reviewText = renderGrossMarginReviewTemplate(reviewTemplate.content, reviewTemplateValues, platform);
       try {
         await copyText(reviewText);
         copied = true;
@@ -494,6 +506,7 @@ export function useGrossMarginWorkbench() {
     });
     setPlatform(imported.platform);
     clearPrices();
+    setProjectName("");
     setPriceInputs(imported.priceInputs);
     setSelectedOptions(imported.selectedOptions);
     setQuantityInputs(imported.quantityInputs);

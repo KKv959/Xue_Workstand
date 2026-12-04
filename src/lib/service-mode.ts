@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
+import { hasReverseProxyHeaders } from "./api-route";
 import type { ServiceMode, ServiceModeStatus } from "./types";
 import { writeTextFileAtomic } from "./storage/fs";
 import { withMutationLock } from "./storage/mutation-lock";
@@ -12,11 +13,18 @@ const globalQueues = globalThis as typeof globalThis & { serviceModeQueues?: Map
 const queues = globalQueues.serviceModeQueues ??= new Map();
 
 export function isLocalServiceRequest(request: Request) {
-  const url = new URL(request.url);
-  return ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) &&
-    url.port === "3000" &&
-    (request.method === "GET" || request.headers.get("origin") === url.origin) &&
-    !request.headers.has("x-workspace-app-mode");
+  if (hasReverseProxyHeaders(request)) return false;
+  try {
+    const url = new URL(request.url);
+    const host = new URL(`http://${request.headers.get("host") || url.host}`);
+    return ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(host.hostname) &&
+      url.port === "3000" &&
+      host.port === "3000" &&
+      (request.method === "GET" || request.headers.get("origin") === host.origin);
+  } catch {
+    return false;
+  }
 }
 
 export function serviceModeCommand(root: string, mode: ServiceMode) {

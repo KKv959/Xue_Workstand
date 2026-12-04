@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import { throwIfAborted } from "../src/lib/utils";
 
 const source = readFileSync(new URL("../src/lib/support-documents.ts", import.meta.url), "utf8");
 const ast = ts.createSourceFile("support-documents.ts", source, ts.ScriptTarget.Latest, true);
@@ -12,7 +13,7 @@ const code = ast.statements.filter(node => ts.isFunctionDeclaration(node) && nam
   .map(node => node.getText(ast)).join("\n");
 const { fetchWithTimeout, readJsonObject } = vm.runInNewContext(
   ts.transpile(code, { target: ts.ScriptTarget.ES2022 }) + "\n({ fetchWithTimeout, readJsonObject })",
-  { fetch, AbortController, setTimeout, clearTimeout, REMOTE_FETCH_TIMEOUT_MS: 150 }
+  { fetch, AbortController, setTimeout, clearTimeout, throwIfAborted, REMOTE_FETCH_TIMEOUT_MS: 150 }
 ) as {
   fetchWithTimeout: <T>(url: string, init: RequestInit, read: (response: Response) => Promise<T>, signal?: AbortSignal) => Promise<T>;
   readJsonObject: (response: Response, message: string) => Promise<Record<string, unknown>>;

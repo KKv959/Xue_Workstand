@@ -26,7 +26,17 @@ function readPersistedSkin() {
   }
 }
 
+function ensureShinigamiStylesheet(active: boolean) {
+  if (!active || document.getElementById("shinigami-skin-css")) return;
+  const link = document.createElement("link");
+  link.id = "shinigami-skin-css";
+  link.rel = "stylesheet";
+  link.href = "/skins/shinigami.css";
+  document.head.appendChild(link);
+}
+
 function updateThemeColor(active: boolean) {
+  ensureShinigamiStylesheet(active);
   const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   themeColor?.setAttribute("content", active ? SHINIGAMI_THEME_COLOR : DEFAULT_THEME_COLOR);
 }

@@ -81,15 +81,21 @@ export function isPlaceholderStyle(text: string) {
   return body.every((line) => /^(暂未总结|待补充|暂无|无|待定)$/.test(line));
 }
 
-const draftAssetQueues = new Map<string, Promise<unknown>>();
-const engagementRecordQueues = new Map<string, Promise<unknown>>();
-const engagementCacheQueues = new Map<string, Promise<unknown>>();
-const identityMutationQueues = new Map<string, Promise<unknown>>();
-// ponytail: queues cover one process; multiple writer processes need a filesystem lock.
+// queues cover one process; multiple writer processes need a filesystem lock.
 const globalStorage = globalThis as typeof globalThis & {
+  __styleWorkbenchDraftAssetQueues?: Map<string, Promise<unknown>>;
+  __styleWorkbenchEngagementRecordQueues?: Map<string, Promise<unknown>>;
+  __styleWorkbenchEngagementCacheQueues?: Map<string, Promise<unknown>>;
+  __styleWorkbenchIdentityMutationQueues?: Map<string, Promise<unknown>>;
   __styleWorkbenchVideoMutationQueues?: Map<string, Promise<unknown>>;
+  __styleWorkbenchEnsuredRoots?: Map<string, Promise<void>>;
 };
+const draftAssetQueues = globalStorage.__styleWorkbenchDraftAssetQueues ||= new Map<string, Promise<unknown>>();
+const engagementRecordQueues = globalStorage.__styleWorkbenchEngagementRecordQueues ||= new Map<string, Promise<unknown>>();
+const engagementCacheQueues = globalStorage.__styleWorkbenchEngagementCacheQueues ||= new Map<string, Promise<unknown>>();
+const identityMutationQueues = globalStorage.__styleWorkbenchIdentityMutationQueues ||= new Map<string, Promise<unknown>>();
 const videoMutationQueues = globalStorage.__styleWorkbenchVideoMutationQueues ||= new Map<string, Promise<unknown>>();
+const ensuredLibraryRoots = globalStorage.__styleWorkbenchEnsuredRoots ||= new Map<string, Promise<void>>();
 
 type DetailReadOptions = {
   includeStyle?: boolean;
@@ -393,13 +399,26 @@ async function ensureProjectDirs(slug: string) {
 }
 
 export async function ensureLibrary() {
-  await fs.mkdir(libraryRoot(), { recursive: true });
-  await Promise.all([
-    ...platforms.map((platform) => fs.mkdir(platformPath(platform), { recursive: true })),
-    fs.mkdir(engagementPath(), { recursive: true }),
-    ensureDouyinHotlistDirs(),
-    ensureGrossMarginDirs()
-  ]);
+  const root = libraryRoot();
+  const cached = ensuredLibraryRoots.get(root);
+  if (cached) {
+    if (await exists(root)) return cached;
+    ensuredLibraryRoots.delete(root);
+  }
+  const init = (async () => {
+    await fs.mkdir(root, { recursive: true });
+    await Promise.all([
+      ...platforms.map((platform) => fs.mkdir(platformPath(platform), { recursive: true })),
+      fs.mkdir(engagementPath(), { recursive: true }),
+      ensureDouyinHotlistDirs(),
+      ensureGrossMarginDirs()
+    ]);
+  })().catch((error) => {
+    if (ensuredLibraryRoots.get(root) === init) ensuredLibraryRoots.delete(root);
+    throw error;
+  });
+  ensuredLibraryRoots.set(root, init);
+  return init;
 }
 
 export async function resolveAccount(platform: Platform, accountIdOrSlug: string) {
@@ -497,14 +516,15 @@ export async function deleteAccounts(accountIds: string[]) {
   }
 
   if (!deleted.length) return { deleted };
-  const backupTargets = await collectProjectAndDraftJsonPaths();
+  const deletedSet = new Set(deleted);
+  const backupTargets = await collectProjectAndDraftJsonPathsForAccounts(deletedSet);
   const transaction = await runRecoverableLibraryMutation({
     kind: "delete-accounts",
     targets,
     backupTargets,
     run: async () => {
       await removeDeletedAccountsFromProjects(deleted);
-      await updateAllDraftStyleRefs((styleRefs) => removeDeletedAccountsFromStyleRefs(styleRefs, new Set(deleted)));
+      await updateAllDraftStyleRefs((styleRefs) => removeDeletedAccountsFromStyleRefs(styleRefs, deletedSet));
       return deleted;
     }
   });
@@ -516,10 +536,10 @@ export async function getCopySources() {
   await ensureLibrary();
   const files = await readDirNamesIfExists(copySourcesPath());
   const sources = (
-    await Promise.all(
-      files
-        .filter((file) => file.endsWith(".json") && !file.endsWith(".style-analysis.json"))
-        .map((file) => readJson<CopySource>(path.join(copySourcesPath(), file)))
+    await mapWithConcurrency(
+      files.filter((file) => file.endsWith(".json") && !file.endsWith(".style-analysis.json")),
+      12,
+      (file) => readJson<CopySource>(path.join(copySourcesPath(), file))
     )
   )
     .filter(Boolean)
@@ -612,25 +632,17 @@ export async function updateEngagementCache<T>(
 
 export async function withEngagementCacheLock<T>(kind: EngagementCacheKind, cacheKey: string, run: () => Promise<T>) {
   const queueKey = `${kind}:${normalizeStorageSegment(cacheKey, "评论缓存键")}`;
-  const previous = engagementCacheQueues.get(queueKey) || Promise.resolve();
-  // 上一调用的错误已交还调用者，不阻塞后续任务获取同一把锁。
-  const next = previous.catch(() => undefined).then(run);
-  engagementCacheQueues.set(queueKey, next);
-  try {
-    return await next;
-  } finally {
-    if (engagementCacheQueues.get(queueKey) === next) engagementCacheQueues.delete(queueKey);
-  }
+  return withMutationLock(engagementCacheQueues, queueKey, run);
 }
 
 export async function getEngagementRecords() {
   await ensureLibrary();
   const files = await readDirNamesIfExists(engagementPath());
   const records = (
-    await Promise.all(
-      files
-        .filter((file) => file.endsWith(".json"))
-        .map((file) => readJson<EngagementRecord>(path.join(engagementPath(), file)))
+    await mapWithConcurrency(
+      files.filter((file) => file.endsWith(".json")),
+      12,
+      (file) => readJson<EngagementRecord>(path.join(engagementPath(), file))
     )
   ).filter(Boolean) as EngagementRecord[];
 
@@ -683,11 +695,12 @@ export async function deleteEngagementRecords(recordIds: string[]) {
   }
 
   if (!deleted.length) return { deleted };
-  const transaction = await runRecoverableLibraryMutation({
+  const lockIds = [...deleted].sort();
+  const transaction = await withMultipleLocks(engagementRecordQueues, lockIds, () => runRecoverableLibraryMutation({
     kind: "delete-engagement-records",
     targets,
     run: async () => deleted
-  });
+  }));
   return { deleted: transaction.result, trashOperationId: transaction.operation.id };
 }
 
@@ -1041,7 +1054,8 @@ export async function deleteVideos(platform: Platform, accountId: string, videoI
   }
 
   if (!deleted.length) return { account, deleted };
-  const backupTargets = await collectAllDraftJsonPaths();
+  const deletedSet = new Set(deleted);
+  const backupTargets = await collectDraftJsonPathsForVideos(account, deletedSet);
   const lockKeys = deleted
     .map((videoId) => `${account.platform}:${account.slug}:${videoId}`)
     .sort();
@@ -1061,7 +1075,7 @@ export async function deleteVideos(platform: Platform, accountId: string, videoI
             const currentVideoIds = draft.styleRef.videoIds;
             if (!currentVideoIds?.length) return;
 
-            const nextVideoIds = currentVideoIds.filter((videoId: string) => !deleted.includes(videoId));
+            const nextVideoIds = currentVideoIds.filter((videoId: string) => !deletedSet.has(videoId));
             if (nextVideoIds.length === currentVideoIds.length) return;
 
             await writeJson(target, {
@@ -1074,7 +1088,6 @@ export async function deleteVideos(platform: Platform, accountId: string, videoI
             });
           })
       );
-      const deletedSet = new Set(deleted);
       await updateAllDraftStyleRefs((styleRefs) => {
         let changed = false;
         const next = styleRefs.map((reference) => {
@@ -1254,11 +1267,12 @@ export async function deleteDrafts(draftIds: string[]) {
   }
 
   if (!deleted.length) return { deleted };
-  const transaction = await runRecoverableLibraryMutation({
+  const lockIds = [...deleted].sort();
+  const transaction = await withMultipleLocks(draftAssetQueues, lockIds, () => runRecoverableLibraryMutation({
     kind: "delete-drafts",
     targets,
     run: async () => deleted
-  });
+  }));
   return { deleted: transaction.result, trashOperationId: transaction.operation.id };
 }
 
@@ -1275,10 +1289,11 @@ export async function ensureDraftAssetDir(draftId: string, kind = "") {
 }
 
 export async function getDraftAssetFile(draftId: string, assetPath: string) {
-  const resolved = await ensureDraftAssetDir(draftId);
-  const target = path.resolve(resolved.baseDir, assetPath);
-  const relative = path.relative(resolved.baseDir, target);
-  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+  const resolved = await resolveDraft(draftId);
+  const baseDir = getDraftAssetBase(resolved.draft);
+  const target = path.resolve(baseDir, assetPath);
+  const relative = path.relative(baseDir, target);
+  if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
     throw new Error("素材路径不在当前草稿目录内");
   }
 
@@ -1300,20 +1315,20 @@ export async function getAccountSummary(account: Account): Promise<AccountSummar
   ]);
 
   const videos = (
-    await Promise.all(
-      videoFiles
-        .filter((file) => file.endsWith(".json"))
-        .map((file) => readJson<Video>(path.join(videosPath(account.platform, account.slug), file)))
+    await mapWithConcurrency(
+      videoFiles.filter((file) => file.endsWith(".json")),
+      12,
+      (file) => readJson<Video>(path.join(videosPath(account.platform, account.slug), file))
     )
   )
     .filter(Boolean)
     .sort((a, b) => b!.hotScore - a!.hotScore) as Video[];
 
   const drafts = (
-    await Promise.all(
-      draftFiles
-        .filter((file) => file.endsWith(".json"))
-        .map((file) => readJson<Draft>(path.join(draftsPath(account.platform, account.slug), file)))
+    await mapWithConcurrency(
+      draftFiles.filter((file) => file.endsWith(".json")),
+      12,
+      (file) => readJson<Draft>(path.join(draftsPath(account.platform, account.slug), file))
     )
   )
     .filter(Boolean)
@@ -1347,20 +1362,20 @@ export async function getAccountDetail(
   ]);
 
   const videos = (
-    await Promise.all(
-      videoFiles
-        .filter((file) => file.endsWith(".json"))
-        .map((file) => readJson<Video>(path.join(videosPath(account.platform, account.slug), file)))
+    await mapWithConcurrency(
+      videoFiles.filter((file) => file.endsWith(".json")),
+      12,
+      (file) => readJson<Video>(path.join(videosPath(account.platform, account.slug), file))
     )
   )
     .filter(Boolean)
     .sort((a, b) => b!.hotScore - a!.hotScore) as Video[];
 
   const drafts = (
-    await Promise.all(
-      draftFiles
-        .filter((file) => file.endsWith(".json"))
-        .map((file) => readJson<Draft>(path.join(draftsPath(account.platform, account.slug), file)))
+    await mapWithConcurrency(
+      draftFiles.filter((file) => file.endsWith(".json")),
+      12,
+      (file) => readJson<Draft>(path.join(draftsPath(account.platform, account.slug), file))
     )
   )
     .filter(Boolean)
@@ -1743,18 +1758,62 @@ async function collectAllDraftJsonPaths() {
   return targets;
 }
 
+async function withMultipleLocks<T>(queues: Map<string, Promise<unknown>>, keys: string[], run: () => Promise<T>): Promise<T> {
+  const [first, ...rest] = keys;
+  if (!first) return run();
+  return withMutationLock(queues, first, () => withMultipleLocks(queues, rest, run));
+}
+
+async function collectProjectAndDraftJsonPathsForAccounts(deletedIds: Set<string>) {
+  const [projectPaths, draftPaths] = await Promise.all([
+    collectProjectJsonPaths(),
+    collectAllDraftJsonPaths()
+  ]);
+  const [matchedProjects, matchedDrafts] = await Promise.all([
+    mapWithConcurrency(projectPaths, 12, async (target) => {
+      const project = await readJson<Project>(target);
+      return project?.sourceAccountIds.some((id) => deletedIds.has(id)) ? target : null;
+    }),
+    mapWithConcurrency(draftPaths, 12, async (target) => {
+      const draft = await readJson<Draft>(target);
+      if (!draft) return null;
+      if (draft.targetType === "project" && draft.styleRef.sourceAccountIds?.some((id) => deletedIds.has(id))) return target;
+      if (draft.styleRefs?.some((ref) =>
+        (ref.targetType === "account" && deletedIds.has(ref.accountId)) ||
+        (ref.targetType === "project" && ref.sourceAccountIds?.some((id) => deletedIds.has(id)))
+      )) return target;
+      return null;
+    })
+  ]);
+  return [...matchedProjects, ...matchedDrafts].filter((item): item is string => Boolean(item));
+}
+
+async function collectDraftJsonPathsForVideos(account: Account, deletedVideoIds: Set<string>) {
+  const draftPaths = await collectAllDraftJsonPaths();
+  const matched = await mapWithConcurrency(draftPaths, 12, async (target) => {
+    const draft = await readJson<Draft>(target);
+    if (!draft) return null;
+    if (draft.targetType === "account" && draft.platform === account.platform && draft.accountId === account.id && draft.styleRef.videoIds?.some((id) => deletedVideoIds.has(id))) {
+      return target;
+    }
+    if (draft.styleRefs?.some((ref) =>
+      ref.targetType === "account" &&
+      ref.platform === account.platform &&
+      ref.accountId === account.id &&
+      ref.videoIds?.some((id) => deletedVideoIds.has(id))
+    )) {
+      return target;
+    }
+    return null;
+  });
+  return matched.filter((item): item is string => Boolean(item));
+}
+
 async function collectProjectJsonPaths() {
   const projects = await readDirEntriesIfExists(projectsPath());
   return projects
     .filter((project) => project.isDirectory())
     .map((project) => projectJsonPath(project.name));
-}
-
-async function collectProjectAndDraftJsonPaths() {
-  return [
-    ...(await collectProjectJsonPaths()),
-    ...(await collectAllDraftJsonPaths())
-  ];
 }
 
 async function updateProjectDraftRefs(
@@ -1803,16 +1862,33 @@ function contentTypeFromExtension(file: string) {
 
 export async function getTopTranscriptSamples(platform: Platform, accountId: string, maxSamples: number | "all" = 8) {
   const account = await resolveAccount(platform, accountId);
-  const summary = await getAccountSummary(account);
-  const completed = summary.videos.filter(videoHasTranscript);
+  const videoFiles = await readDirNamesIfExists(videosPath(account.platform, account.slug));
+  const videos = (
+    await mapWithConcurrency(
+      videoFiles.filter((file) => file.endsWith(".json")),
+      12,
+      (file) => readJson<Video>(path.join(videosPath(account.platform, account.slug), file))
+    )
+  )
+    .filter(Boolean)
+    .sort((a, b) => b!.hotScore - a!.hotScore) as Video[];
+  const completed = videos.filter(videoHasTranscript);
   const selected = maxSamples === "all" ? completed : completed.slice(0, maxSamples);
+  const dir = transcriptsPath(account.platform, account.slug);
 
-  const samples = await Promise.all(
-    selected.map(async (video) => ({
-      video,
-      transcript: await readTranscript(platform, accountId, video.id)
-    }))
-  );
+  const samples = await mapWithConcurrency(selected, 12, async (video) => {
+    const normalizedVideoId = normalizeVideoId(video.id);
+    const target = path.join(dir, `${normalizedVideoId}.txt`);
+    let transcript = "";
+    try {
+      transcript = await fs.readFile(target, "utf8");
+    } catch (error) {
+      if (!isFsErrorCode(error, "ENOENT")) {
+        throw new Error(`读取转写稿失败：${target}，${error instanceof Error ? error.message : "文件系统异常"}`);
+      }
+    }
+    return { video, transcript };
+  });
 
   return samples.filter((sample) => sample.transcript.trim());
 }

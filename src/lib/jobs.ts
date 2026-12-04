@@ -37,6 +37,7 @@ import { libraryRoot, resolveDraft } from "./storage";
 import { generatePublishCopy } from "./publish-copy";
 import { fileExists, readJsonFile, storageFs as fs, writeJsonFile } from "./storage/fs";
 import { normalizeStorageSegment } from "./storage/core";
+import { withMutationLock } from "./storage/mutation-lock";
 import { parseStoredRecord, STORAGE_SCHEMA_VERSION } from "./storage/schemas";
 import { mapWithConcurrency } from "./concurrency";
 import { startJobSchema } from "./job-validation";
@@ -66,6 +67,8 @@ type JobRuntime = {
   pending: Map<string, JobStartInput>;
   records: Map<string, JobRecord>;
   readErrors: Map<string, string>;
+  writeQueues: Map<string, Promise<unknown>>;
+  summaryCache: JobSummaryCache | null;
   changeEpoch: string;
   changeRevision: number;
   changeLog: Array<{ revision: number; jobId: string; removed?: boolean }>;
@@ -82,9 +85,10 @@ type JobSummaryRead = JobListItem & {
 };
 
 type JobSummaryCache = {
+  dir: string;
   fileCount: number;
   mtimeMs: number;
-  jobs: JobSummaryRead[];
+  byId: Map<string, JobSummaryRead>;
 };
 
 const globalJobs = globalThis as typeof globalThis & {
@@ -100,6 +104,8 @@ const runtime = (() => {
     existing.pending ||= new Map();
     existing.records ||= new Map();
     existing.readErrors ||= new Map();
+    existing.writeQueues ||= new Map();
+    existing.summaryCache ??= null;
     existing.changeEpoch ||= "";
     existing.changeRevision ||= 0;
     existing.changeLog ||= [];
@@ -114,6 +120,8 @@ const runtime = (() => {
     pending: new Map(),
     records: new Map(),
     readErrors: new Map(),
+    writeQueues: new Map(),
+    summaryCache: null,
     changeEpoch: "",
     changeRevision: 0,
     changeLog: []
@@ -122,8 +130,6 @@ const runtime = (() => {
   return created;
 })();
 
-const jobWriteQueues = new Map<string, Promise<unknown>>();
-let jobSummaryCache: JobSummaryCache | null = null;
 const PARTIAL_TEXT_PATCH_INTERVAL_MS = 250;
 const PARTIAL_TEXT_PATCH_CHARS = 160;
 const JOB_SUMMARY_EVENT_LIMIT = 3;
@@ -189,13 +195,16 @@ export function getJobRecoveryErrors() {
 }
 
 async function writeJob(job: JobRecord, options: PatchJobOptions = {}) {
-  job = { ...parseStoredRecord<JobRecord>(jobJsonPath(job.id), job, "job"), schemaVersion: STORAGE_SCHEMA_VERSION };
+  const target = jobJsonPath(job.id);
+  job = { ...parseStoredRecord<JobRecord>(target, job, "job"), schemaVersion: STORAGE_SCHEMA_VERSION };
+  let recordForMemory = job;
   if (options.persist !== false) {
     const persisted = compactJobForPersistence(job, jobResultPersistBytes());
-    await writeJsonFile(jobJsonPath(job.id), persisted);
-    invalidateJobSummaryCache();
+    await writeJsonFile(target, persisted);
+    if (isTerminalJob(persisted)) recordForMemory = persisted;
+    await updateJobSummaryCacheEntry(persisted, target);
   }
-  runtime.records.set(job.id, job);
+  runtime.records.set(job.id, recordForMemory);
   recordJobChange(job.id);
 }
 
@@ -254,23 +263,7 @@ function patchJobWithDataChange(
 }
 
 async function enqueueJobWrite<T>(jobId: string, run: () => Promise<T>) {
-  const previous = jobWriteQueues.get(jobId) ?? Promise.resolve();
-  let release!: () => void;
-  const current = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const next = previous.then(() => current, () => current);
-  jobWriteQueues.set(jobId, next);
-
-  try {
-    await previous.catch(() => undefined);
-    return await run();
-  } finally {
-    release();
-    if (jobWriteQueues.get(jobId) === next) {
-      jobWriteQueues.delete(jobId);
-    }
-  }
+  return withMutationLock(runtime.writeQueues, jobId, run);
 }
 
 async function ensureInitialized() {
@@ -303,34 +296,54 @@ async function listJobsFromDisk() {
 
 async function listJobSummariesFromDisk() {
   await ensureJobs();
-  const files = await fs.readdir(jobsPath());
-  const stats = await fs.stat(jobsPath());
-  const jsonFileCount = files.filter((file) => file.endsWith(".json")).length;
+  const dir = jobsPath();
+  const files = await fs.readdir(dir);
+  const stats = await fs.stat(dir);
+  const jsonFiles = files.filter((file) => file.endsWith(".json"));
+  const jsonFileCount = jsonFiles.length;
 
+  const cached = runtime.summaryCache;
   if (
-    jobSummaryCache &&
-    jobSummaryCache.fileCount === jsonFileCount &&
-    jobSummaryCache.mtimeMs === stats.mtimeMs
+    cached &&
+    cached.dir === dir &&
+    cached.fileCount === jsonFileCount &&
+    cached.mtimeMs === stats.mtimeMs
   ) {
-    return jobSummaryCache.jobs;
+    return [...cached.byId.values()]
+      .filter((job) => isJobKindAllowedForAppMode(job.kind))
+      .sort(compareJobsByUpdatedAtDesc);
   }
 
-  const targets = new Set(files.filter((file) => file.endsWith(".json")).map((file) => path.join(jobsPath(), file)));
+  const targets = new Set(jsonFiles.map((file) => path.join(dir, file)));
   for (const key of runtime.readErrors.keys()) {
-    if (path.dirname(key) === jobsPath() && !targets.has(key)) runtime.readErrors.delete(key);
+    if (path.dirname(key) === dir && !targets.has(key)) runtime.readErrors.delete(key);
   }
   const summaries = await mapWithConcurrency([...targets], 6, readJobSummary);
-  const jobs = summaries
-    .filter((job): job is JobSummaryRead => Boolean(job))
-    .filter((job) => isJobKindAllowedForAppMode(job.kind))
-    .sort(compareJobsByUpdatedAtDesc);
+  const byId = new Map<string, JobSummaryRead>();
+  for (const summary of summaries) {
+    if (summary) byId.set(summary.id, summary);
+  }
 
-  jobSummaryCache = {
+  runtime.summaryCache = {
+    dir,
     fileCount: jsonFileCount,
     mtimeMs: stats.mtimeMs,
-    jobs
+    byId
   };
-  return jobs;
+  return [...byId.values()]
+    .filter((job) => isJobKindAllowedForAppMode(job.kind))
+    .sort(compareJobsByUpdatedAtDesc);
+}
+
+async function updateJobSummaryCacheEntry(job: JobRecord, target: string) {
+  const dir = jobsPath();
+  const cached = runtime.summaryCache;
+  if (!cached || cached.dir !== dir) return;
+  const isNew = !cached.byId.has(job.id);
+  cached.byId.set(job.id, { ...toJobListItem(job), filePath: target });
+  if (isNew) cached.fileCount += 1;
+  const stats = await fs.stat(dir).catch(() => null);
+  if (stats && runtime.summaryCache === cached) cached.mtimeMs = stats.mtimeMs;
 }
 
 async function readJobSummary(target: string): Promise<JobSummaryRead | null> {
@@ -588,8 +601,9 @@ async function runJob(jobId: string, input: JobStartInput) {
     if (controller.signal.aborted && controller.signal.reason instanceof Error && !(controller.signal.reason instanceof CancelledJobError) && !runtime.cancelRequests.has(jobId)) {
       error = controller.signal.reason;
     }
-    const cancelled = runtime.cancelRequests.has(jobId) || controller.signal.reason instanceof CancelledJobError ||
-      (!controller.signal.aborted && isCancelledJobError(error));
+    const cancelled = runtime.cancelRequests.has(jobId) ||
+      controller.signal.reason instanceof CancelledJobError ||
+      error instanceof CancelledJobError;
     if (cancelled) {
       const current = runtime.records.get(jobId) || await readJobRecord(jobJsonPath(jobId));
       await patchJob(jobId, {
@@ -670,7 +684,7 @@ async function runWriteCopyJob(jobId: string, start: Extract<JobStartInput, { ki
 
   const batch = await prepareWriteCopyBatchContext(start.input, {
     signal: getJobAbortSignal(jobId),
-    onProgress(message) { queueJobPatch(jobId, { stage: "prepare-style", message, progress: 32 }); }
+    onProgress(message) { queueJobPatch(jobId, { stage: "prepare-style", message, progress: 32 }, true); }
   });
   throwIfCancelled(jobId);
 
@@ -735,7 +749,7 @@ async function runWriteCopyJob(jobId: string, start: Extract<JobStartInput, { ki
       });
       return { result: completed };
     } catch (error) {
-      if (isCancelledJobError(error, getJobAbortSignal(jobId))) throw error;
+      if (isCancelledJobError(error, getJobAbortSignal(jobId), jobId)) throw error;
       partialResult.failures.push(writeVariantFailure(variant, error));
       completedCount += 1;
       await patchTransientJob(jobId, {
@@ -791,7 +805,7 @@ async function runWriteBatchRevisionJob(jobId: string, start: Extract<JobStartIn
       batch.results.push({ ...completed, styleKey: target.parentDraftId, styleTitle, styleReference });
       await patchJobWithDataChange(jobId, { result: { ...batch }, message: `已保存 ${batch.results.length}/${targets.length} 篇新版本` }, { resource: "drafts" });
     } catch (error) {
-      if (isCancelledJobError(error, getJobAbortSignal(jobId))) throw error;
+      if (isCancelledJobError(error, getJobAbortSignal(jobId), jobId)) throw error;
       batch.failures.push({ styleKey: target.parentDraftId, styleTitle, styleReference, error: error instanceof Error ? error.message : "修改失败" });
     }
   }
@@ -881,7 +895,7 @@ async function runAccountStyleJob(jobId: string, start: Extract<JobStartInput, {
         stage: "analysis",
         message: progress.message || `正在分析完整样本 ${progress.completedCount}/${progress.analysisCount}`,
         progress: Math.min(34, 12 + percent)
-      });
+      }, true);
     }
   });
   throwIfCancelled(jobId);
@@ -1295,9 +1309,10 @@ export async function cancelJob(jobId: string) {
     throw new Error("任务已结束，无法停止");
   }
 
-  runtime.cancelRequests.add(jobId);
+  const isActive = runtime.active.has(jobId) || runtime.abortControllers.has(jobId);
+  if (isActive) runtime.cancelRequests.add(jobId);
   runtime.pending.delete(jobId);
-  runtime.abortControllers.get(jobId)?.abort();
+  runtime.abortControllers.get(jobId)?.abort(new CancelledJobError());
 
   const next = await patchJob(jobId, {
     status: "cancelled",
@@ -1609,12 +1624,16 @@ async function pruneJobHistory() {
   const limit = jobHistoryLimit();
   const maxBytes = jobHistoryMaxBytes();
   const jobs = await listJobSummariesFromDisk();
+  const sizes = await mapWithConcurrency(jobs, 12, (job) =>
+    fs.stat(job.filePath).then((stat) => stat.size).catch(() => 0)
+  );
   let terminalCount = 0;
   let retainedBytes = 0;
   const removable: JobSummaryRead[] = [];
 
-  for (const job of jobs) {
-    const size = await fs.stat(job.filePath).then((stat) => stat.size).catch(() => 0);
+  for (let index = 0; index < jobs.length; index += 1) {
+    const job = jobs[index];
+    const size = sizes[index] || 0;
     if (!isTerminalJob(job) || isJobExecuting(job.id)) {
       retainedBytes += size;
       continue;
@@ -1644,7 +1663,7 @@ async function pruneJobHistory() {
 }
 
 function invalidateJobSummaryCache() {
-  jobSummaryCache = null;
+  runtime.summaryCache = null;
 }
 
 async function writeJobPayload(jobId: string, input: JobStartInput) {
@@ -1728,11 +1747,10 @@ class CancelledJobError extends Error {
   }
 }
 
-function isCancelledJobError(error: unknown, signal?: AbortSignal) {
+function isCancelledJobError(error: unknown, signal?: AbortSignal, jobId?: string) {
   if (error instanceof CancelledJobError) return true;
-  if (signal?.aborted) return true;
-  if (!(error instanceof Error)) return false;
-  return error.name === "AbortError" || /AbortError|aborted|任务已停止/i.test(error.message);
+  if (jobId && runtime.cancelRequests.has(jobId)) return true;
+  return Boolean(signal?.aborted && signal.reason instanceof CancelledJobError);
 }
 
 function toJobListItem(job: JobRecord): JobListItem {

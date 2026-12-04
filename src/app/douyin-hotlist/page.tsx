@@ -124,12 +124,12 @@ function DouyinHotlistPageContent() {
   const automaticAttemptAtRef = useRef(0);
   const refreshing = Boolean(activeRefreshJob) || startingRefresh;
 
-  const loadRefreshLogs = useCallback(async (options: { signal?: AbortSignal } = {}) => {
+  const loadRefreshLogs = useCallback(async (options: { signal?: AbortSignal; force?: boolean } = {}) => {
     const requestId = refreshLogRequestIdRef.current + 1;
     refreshLogRequestIdRef.current = requestId;
     setRefreshLogsLoading(true);
     try {
-      const result = await getDouyinHotlistRefreshLogs({ signal: options.signal });
+      const result = await getDouyinHotlistRefreshLogs({ signal: options.signal, force: options.force });
       if (refreshLogRequestIdRef.current !== requestId) return;
       setRefreshLogs(result.logs);
       setRefreshLogsError("");
@@ -140,12 +140,6 @@ function DouyinHotlistPageContent() {
       if (refreshLogRequestIdRef.current === requestId) setRefreshLogsLoading(false);
     }
   }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void loadRefreshLogs({ signal: controller.signal });
-    return () => controller.abort();
-  }, [loadRefreshLogs]);
 
   useEffect(() => {
     busyRef.current = busy;
@@ -328,26 +322,38 @@ function DouyinHotlistPageContent() {
     }
   }, [groupAccounts, notify, selectedAccount, selectedGroupId, selectedPlatform, selectedPlatformAccounts, snapshot?.accounts.length, startTask, tasksLoading, windowFilter]);
 
+  const refreshHotlistRef = useRef(refreshHotlist);
+  refreshHotlistRef.current = refreshHotlist;
+  const loadHotlistRef = useRef(loadHotlist);
+  loadHotlistRef.current = loadHotlist;
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+
   useEffect(() => {
-    const check = async () => {
+    const check = async (fromTimerOrVisibility = false) => {
       if (document.visibilityState !== "visible") return;
-      const current = await loadHotlist();
+      const current = fromTimerOrVisibility ? await loadHotlistRef.current() : (snapshotRef.current || await loadHotlistRef.current());
       if (!current?.accounts.length || document.visibilityState !== "visible") return;
       const lastCheck = Math.max(
         Date.parse(current.summary.lastFullRefreshAttemptAt || current.summary.lastFullRefreshAt || "") || 0,
         automaticAttemptAtRef.current
       );
-      if (Date.now() - lastCheck >= 3 * 60 * 60 * 1000) void refreshHotlist(true);
+      if (Date.now() - lastCheck >= 3 * 60 * 60 * 1000) void refreshHotlistRef.current(true);
     };
-    void check();
+    const onInterval = () => void check(true);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void check(true);
+    };
+    const initialTimer = window.setTimeout(() => void check(false), 1_500);
     // 自动抓取阈值是 3 小时，5 分钟检查一次足够；其他设备的刷新会经任务中心同步。
-    const timer = window.setInterval(check, HOTLIST_AUTO_REFRESH_CHECK_MS);
-    document.addEventListener("visibilitychange", check);
+    const timer = window.setInterval(onInterval, HOTLIST_AUTO_REFRESH_CHECK_MS);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      window.clearTimeout(initialTimer);
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", check);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [loadHotlist, refreshHotlist, snapshot?.summary.lastFullRefreshAttemptAt, snapshot?.summary.lastFullRefreshAt]);
+  }, []);
 
   useEffect(() => {
     if (tasks.loading) return;
@@ -416,7 +422,7 @@ function DouyinHotlistPageContent() {
             <SlidersHorizontal aria-hidden="true" size={16} />
             管理账号
           </button>
-          <RefreshLogMenu error={refreshLogsError} loading={refreshLogsLoading} logs={refreshLogs} />
+          <RefreshLogMenu error={refreshLogsError} loading={refreshLogsLoading} logs={refreshLogs} onOpen={() => void loadRefreshLogs()} />
           <button className="btn" aria-busy={busy === "load"} disabled={operationBusy} onClick={() => void loadHotlist({ force: true })} type="button">
             <RefreshCw aria-hidden="true" size={16} />
             重载

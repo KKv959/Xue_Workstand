@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import type { AppMode } from "@/lib/app-mode";
 import { GrossMarginBulkMonitorModal } from "./GrossMarginBulkMonitorModal";
 import { GrossMarginImportModal } from "./GrossMarginImportModal";
@@ -7,9 +8,13 @@ import { GrossMarginMaintenancePane } from "./GrossMarginMaintenancePane";
 import { GrossMarginPricePane } from "./GrossMarginPricePane";
 import { GrossMarginPriceTableEditorModal } from "./GrossMarginPriceTableEditorModal";
 import { GrossMarginResultPane } from "./GrossMarginResultPane";
-import { GrossMarginTemplateModal } from "./GrossMarginTemplateModal";
 import { useGrossMarginWorkbench } from "../_hooks/useGrossMarginWorkbench";
 import { formatPlatform } from "../_lib/gross-margin-workbench-model";
+
+const GrossMarginTemplateModal = dynamic(
+  () => import("./GrossMarginTemplateModal").then((mod) => mod.GrossMarginTemplateModal),
+  { ssr: false }
+);
 
 export function GrossMarginWorkbench({ appMode }: { appMode: AppMode }) {
   const controller = useGrossMarginWorkbench();

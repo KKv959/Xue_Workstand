@@ -1,4 +1,5 @@
 import { fetch as undiciFetch, ProxyAgent, type RequestInit as UndiciRequestInit } from "undici";
+import { throwIfAborted } from "./utils";
 
 export type ChatWireApi = "responses" | "chat_completions" | "auto";
 export type ChatReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh";
@@ -751,13 +752,6 @@ function modelProbeTimeoutMs() {
   return Math.min(Math.max(parsed, 2_000), 30_000);
 }
 
-function throwIfAborted(signal?: AbortSignal) {
-  if (!signal?.aborted) return;
-  const error = new Error("任务已停止");
-  error.name = "AbortError";
-  throw error;
-}
-
 async function parseResponseApiBody(response: ModelResponseBody) {
   const contentType = response.headers.get("content-type");
   const body = await response.text();
@@ -783,9 +777,9 @@ async function parseChatCompletionResponseBody(response: ModelResponseBody) {
 function parseResponseEventStream(body: string) {
   let aggregatedText = "";
 
-  for (const rawEvent of body.split("\n\n")) {
+  for (const rawEvent of body.split(/\r?\n\r?\n/)) {
     const lines = rawEvent
-      .split("\n")
+      .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean);
     const dataLines = lines
@@ -823,10 +817,10 @@ function parseResponseEventStream(body: string) {
   return aggregatedText.trim();
 }
 
-function parseChatCompletionEventStream(body: string) {
+export function parseChatCompletionEventStream(body: string) {
   let aggregatedText = "";
 
-  for (const rawEvent of body.split("\n\n")) {
+  for (const rawEvent of body.split(/\r?\n\r?\n/)) {
     const delta = parseChatCompletionStreamDelta(rawEvent);
     if (delta) aggregatedText += delta;
   }
@@ -908,13 +902,14 @@ function extractResponseErrorMessage(data: unknown) {
 
 function parseChatCompletionStreamDelta(rawEvent: string) {
   const lines = rawEvent
-    .split("\n")
+    .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
   const dataLines = lines
     .filter((line) => line.startsWith("data:"))
     .map((line) => line.replace(/^data:\s*/, ""));
 
+  let combined = "";
   for (const payload of dataLines) {
     if (!payload || payload === "[DONE]") continue;
 
@@ -926,10 +921,10 @@ function parseChatCompletionStreamDelta(rawEvent: string) {
     }
 
     const delta = extractChatCompletionDelta(parsed);
-    if (delta) return delta;
+    if (delta) combined += delta;
   }
 
-  return "";
+  return combined;
 }
 
 function extractChatCompletionDelta(data: unknown) {

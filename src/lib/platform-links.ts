@@ -123,6 +123,7 @@ export function detectVideoPlatform(input?: string): VideoPlatform | null {
     if (hostMatches(hostname, "v.douyin.com") || DOUYIN_HOSTS.some((host) => hostMatches(hostname, host))) {
       return "douyin";
     }
+    return null;
   }
   if (extractBvid(text) || /bilibili\.com|b23\.tv/i.test(text)) return "bilibili";
   if (extractDouyinAwemeId(text) || /douyin\.com|iesdouyin\.com|aweme/i.test(text)) return "douyin";

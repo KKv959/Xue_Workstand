@@ -1,9 +1,9 @@
 "use client";
 
 import { ModuleLink } from "@/components/ModuleLink";
-import { usePathname, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent } from "react";
+import { usePathname } from "next/navigation";
+import { useMemo } from "react";
+import { navPrefetch, useNavIntent } from "./useNavIntent";
 import {
   ImagePlus,
   Activity,
@@ -52,20 +52,10 @@ const navGroupCodes: Record<NavItem["group"], string> = {
 };
 
 const grossMarginNavItems = navItems.filter((item) => item.href.startsWith("/gross-margin"));
-const ROUTE_BUSY_DELAY_MS = 200;
 const ROUTE_INTENT_DELAY_MS = 180;
-// 按悬停、聚焦或触摸意图预取目标，避免争抢首屏带宽。
-const navPrefetch = false;
 
 export function AppNav({ appMode }: { appMode: AppMode }) {
-  const router = useRouter();
   const pathname = usePathname();
-  const pendingTimerRef = useRef<number | null>(null);
-  const prewarmedRoutesRef = useRef<Set<string>>(new Set());
-  const prewarmTimerRef = useRef<number | null>(null);
-  const prewarmControllerRef = useRef<AbortController | null>(null);
-  const [pendingHref, setPendingHref] = useState<string | null>(null);
-  const [showRouteBusy, setShowRouteBusy] = useState(false);
   const grossMarginMode = appMode === "gross-margin";
   const navigation = useNavigationVisibility();
   const visibleNavItems = useMemo(() => grossMarginMode ? grossMarginNavItems : navItems, [grossMarginMode]);
@@ -76,81 +66,7 @@ export function AppNav({ appMode }: { appMode: AppMode }) {
   const activeHref = visibleNavItems
     .filter((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))
     .sort((left, right) => right.href.length - left.href.length)[0]?.href;
-
-  const clearPending = useCallback(() => {
-    if (pendingTimerRef.current !== null) {
-      window.clearTimeout(pendingTimerRef.current);
-      pendingTimerRef.current = null;
-    }
-    setPendingHref(null);
-    setShowRouteBusy(false);
-  }, []);
-
-  useEffect(() => {
-    clearPending();
-  }, [clearPending, pathname]);
-
-  const cancelPrewarm = useCallback(() => {
-    if (prewarmTimerRef.current !== null) window.clearTimeout(prewarmTimerRef.current);
-    prewarmTimerRef.current = null;
-    prewarmControllerRef.current?.abort();
-    prewarmControllerRef.current = null;
-  }, []);
-
-  const prewarmRoute = useCallback((href: string) => {
-    cancelPrewarm();
-    if (href === pathname || prewarmedRoutesRef.current.has(href)) return;
-    // 只预热用户停留的目标，不在后台遍历全站或触发业务 API。
-    prewarmTimerRef.current = window.setTimeout(async () => {
-      prewarmTimerRef.current = null;
-      if (process.env.NODE_ENV !== "development") {
-        prewarmedRoutesRef.current.add(href);
-        router.prefetch(href);
-        return;
-      }
-      const controller = new AbortController();
-      prewarmControllerRef.current = controller;
-      const timeout = window.setTimeout(() => controller.abort(), 5000);
-      try {
-        const response = await fetch(href, {
-          cache: "no-store", signal: controller.signal,
-          headers: { "x-workbench-route-warmup": "1" }
-        });
-        if (response.ok) prewarmedRoutesRef.current.add(href);
-        await response.body?.cancel();
-      } catch {
-        // 可选预热失败不影响真实导航，后续停留时可以重新尝试。
-      } finally {
-        window.clearTimeout(timeout);
-        if (prewarmControllerRef.current === controller) prewarmControllerRef.current = null;
-      }
-    }, ROUTE_INTENT_DELAY_MS);
-  }, [cancelPrewarm, pathname, router]);
-
-  useEffect(() => () => {
-    cancelPrewarm();
-    if (pendingTimerRef.current !== null) window.clearTimeout(pendingTimerRef.current);
-  }, [cancelPrewarm, pathname]);
-
-  const beginNavigation = useCallback((href: string) => {
-    if (href === activeHref || href === pathname) return;
-    setPendingHref(href);
-    if (pendingTimerRef.current !== null) {
-      window.clearTimeout(pendingTimerRef.current);
-    }
-    pendingTimerRef.current = window.setTimeout(() => {
-      setShowRouteBusy(true);
-    }, ROUTE_BUSY_DELAY_MS);
-  }, [activeHref, pathname]);
-
-  const handleNavClick = useCallback((event: MouseEvent<HTMLAnchorElement>, href: string) => {
-    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
-      return;
-    }
-    cancelPrewarm();
-    if (href === activeHref || href === pathname) clearPending();
-    else beginNavigation(href);
-  }, [activeHref, beginNavigation, cancelPrewarm, clearPending, pathname]);
+  const { pendingHref, showRouteBusy, linkProps } = useNavIntent(activeHref, ROUTE_INTENT_DELAY_MS);
 
   return (
     <aside className="sidebar">
@@ -159,12 +75,7 @@ export function AppNav({ appMode }: { appMode: AppMode }) {
         href={brandHref}
         prefetch={navPrefetch}
         className="brand"
-        onFocus={() => void prewarmRoute(brandHref)}
-        onTouchStart={() => void prewarmRoute(brandHref)}
-        onClick={(event) => handleNavClick(event, brandHref)}
-        onPointerLeave={cancelPrewarm}
-        onBlur={cancelPrewarm}
-        onPointerEnter={() => void prewarmRoute(brandHref)}
+        {...linkProps(brandHref)}
       >
         <span className="brand-mark" aria-hidden="true">
           <Layers2 className="brand-mark-default" size={23} strokeWidth={1.8} />
@@ -200,12 +111,7 @@ export function AppNav({ appMode }: { appMode: AppMode }) {
                         prefetch={navPrefetch}
                         className={`nav-link ${active ? "active" : ""} ${pending ? "pending" : ""}`}
                         aria-current={active ? "page" : undefined}
-                        onFocus={() => void prewarmRoute(item.href)}
-        onTouchStart={() => void prewarmRoute(item.href)}
-                        onClick={(event) => handleNavClick(event, item.href)}
-                        onPointerLeave={cancelPrewarm}
-                        onBlur={cancelPrewarm}
-                        onPointerEnter={() => void prewarmRoute(item.href)}
+                        {...linkProps(item.href)}
                       >
                         <span className="nav-emoji" aria-hidden="true">
                           <Icon size={18} strokeWidth={1.75} />
@@ -232,12 +138,7 @@ export function AppNav({ appMode }: { appMode: AppMode }) {
             className={`btn ghost nav-link sidebar-settings ${activeHref === "/ai-settings" ? "active" : ""} ${pendingHref === "/ai-settings" && activeHref !== "/ai-settings" ? "pending" : ""}`}
             style={{ width: "100%", justifyContent: "flex-start" }}
             aria-current={activeHref === "/ai-settings" ? "page" : undefined}
-            onFocus={() => void prewarmRoute("/ai-settings")}
-        onTouchStart={() => void prewarmRoute("/ai-settings")}
-            onClick={(event) => handleNavClick(event, "/ai-settings")}
-            onPointerLeave={cancelPrewarm}
-            onBlur={cancelPrewarm}
-            onPointerEnter={() => void prewarmRoute("/ai-settings")}
+            {...linkProps("/ai-settings")}
           >
             <Settings2 size={18} strokeWidth={1.75} aria-hidden="true" />
             <span>AI 模型配置</span>

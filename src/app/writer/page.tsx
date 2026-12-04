@@ -192,6 +192,7 @@ function WriterPageContent() {
 
   const { activeStyleLoading, activeStyleError, activeTitle, styleCards } = useWriterReferenceDetails({
     accounts: library?.accounts || EMPTY_ACCOUNTS,
+    enabled: styleOpen,
     references: selectedStyleRefs,
     setNotice
   });
@@ -283,8 +284,12 @@ function WriterPageContent() {
   const selectedRevisionKeys = revisionTargets === null ? [activeVariantKey] : revisionTargets.filter(key => generatedVariants.some(item => item.key === key));
   const submitRevision = () => handleRevise(revisionTargets === null ? undefined : selectedRevisionKeys);
   const canSubmitRevision = canRevise && selectedRevisionKeys.length > 0;
-  const currentVersions = historyDrafts.filter(item => (item.version?.sessionId || item.id) === (lastDraftVersion?.sessionId || lastDraftId))
-    .sort((a, b) => (b.version?.revision || 1) - (a.version?.revision || 1));
+  const currentVersions = useMemo(() => {
+    const sessionKey = lastDraftVersion?.sessionId || lastDraftId;
+    return historyDrafts
+      .filter((item) => (item.version?.sessionId || item.id) === sessionKey)
+      .sort((a, b) => (b.version?.revision || 1) - (a.version?.revision || 1));
+  }, [historyDrafts, lastDraftId, lastDraftVersion?.sessionId]);
   const navigationBusy = (Boolean(busy) && busy !== "generate") || isSubmitting;
   const selectVersion = async (id: string) => {
     if (navigationBusy || id === lastDraftId) return;
@@ -523,31 +528,35 @@ function WriterPageContent() {
     historyDrafts, setDraftSummaries, lastDraftId, loadedDraftParamRef, applyLoadedDraft,
     onClearCurrent: clearHistoryCurrent, setNotice, refresh
   });
+  const historySwitchSnapshotRef = useRef({
+    styleRefs, prompt, sourceText, useWebResearch, revisionInstruction, revisionMode, revisionScope, selectedDraftText, lastDraftId, navigationBusy
+  });
+  historySwitchSnapshotRef.current = {
+    styleRefs, prompt, sourceText, useWebResearch, revisionInstruction, revisionMode, revisionScope, selectedDraftText, lastDraftId, navigationBusy
+  };
   const handleOpenHistoryDraft = useCallback(async (draft: DraftSummary) => {
-    if (navigationBusy) return false;
+    const snapshot = historySwitchSnapshotRef.current;
+    if (snapshot.navigationBusy) return false;
     const restoreOutput = captureEditingState();
     const previousUrl = `/writer?${searchParams.toString()}`;
     await handleSelectHistoryDraft(draft);
     setUndoHistorySwitch(() => () => {
       restoreOutput();
-      setStyleRefs(styleRefs);
-      setPrompt(prompt);
-      setSourceText(sourceText);
-      setUseWebResearch(useWebResearch);
-      setRevisionInstruction(revisionInstruction);
-      setRevisionMode(revisionMode);
-      setRevisionScope(revisionScope);
-      setSelectedDraftText(selectedDraftText);
-      loadedDraftParamRef.current = lastDraftId;
+      setStyleRefs(snapshot.styleRefs);
+      setPrompt(snapshot.prompt);
+      setSourceText(snapshot.sourceText);
+      setUseWebResearch(snapshot.useWebResearch);
+      setRevisionInstruction(snapshot.revisionInstruction);
+      setRevisionMode(snapshot.revisionMode);
+      setRevisionScope(snapshot.revisionScope);
+      setSelectedDraftText(snapshot.selectedDraftText);
+      loadedDraftParamRef.current = snapshot.lastDraftId;
       appliedSearchParamRef.current = previousUrl.split("?")[1] || "";
       router.replace(previousUrl, { scroll: false });
       setUndoHistorySwitch(null);
     });
     return true;
-  }, [
-    captureEditingState, handleSelectHistoryDraft, lastDraftId, navigationBusy, prompt, revisionInstruction,
-    revisionMode, revisionScope, router, searchParams, selectedDraftText, sourceText, styleRefs, useWebResearch
-  ]);
+  }, [captureEditingState, handleSelectHistoryDraft, router, searchParams]);
 
   if (!loading && !historyLoading && !library?.accounts.length && !historyDrafts.length && !searchParams.get("draftId")) {
     return (

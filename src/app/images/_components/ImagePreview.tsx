@@ -1,4 +1,5 @@
 "use client";
+import "yet-another-react-lightbox/styles.css";
 import { useEffect, useRef, useState } from "react";
 import Lightbox, { type ControllerRef } from "yet-another-react-lightbox";
 import Zoom from "yet-another-react-lightbox/plugins/zoom";

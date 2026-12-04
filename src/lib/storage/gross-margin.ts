@@ -1,6 +1,9 @@
 import { getMustFireRows, matchMustFire } from "../gross-margin-must-fire";
 import { getGrossMarginMonitorProjectName } from "../gross-margin-projects";
+import { normalizeGrossMarginAccountName } from "../gross-margin-account-names";
+import { mapWithConcurrency } from "../concurrency";
 import { getGrossMarginProjectSource } from "./gross-margin-projects";
+import { withMutationLock } from "./mutation-lock";
 import path from "path";
 import {
   GrossMarginAccountPrice,
@@ -30,7 +33,10 @@ import { parseStoredRecord, storedRecordKind, versionStoredRecord } from "./sche
 const grossMarginTablePlatforms = ["douyin", "bilibili"] as const;
 const grossMarginServices = ["play", "like", "douPlus", "coin", "comment", "share", "favorite", "danmaku", "blueLink", "mustFire"] as const;
 const maxGrossMarginPlaySamples = 180;
-const grossMarginMonitorRecordQueues = new Map<string, Promise<unknown>>();
+const globalGrossMarginStorage = globalThis as typeof globalThis & {
+  __styleWorkbenchGrossMarginMonitorRecordQueues?: Map<string, Promise<unknown>>;
+};
+const grossMarginMonitorRecordQueues = globalGrossMarginStorage.__styleWorkbenchGrossMarginMonitorRecordQueues ||= new Map<string, Promise<unknown>>();
 
 function grossMarginPath() {
   return path.join(libraryRoot(), "gross-margin");
@@ -134,9 +140,29 @@ export async function getGrossMarginLibrary(options: { refreshAccounts?: boolean
   );
   const templates = await Promise.all(grossMarginTablePlatforms.map((platform) => getGrossMarginReviewTemplate(platform)));
   const [rawRecords, mustFireRows, projectSource] = await Promise.all([getGrossMarginMonitorRecords(), getMustFireRows(), getGrossMarginProjectSource()]);
+  const ordersByAccount = new Map<string, typeof projectSource.orders>();
+  for (const order of projectSource.orders) {
+    const key = `${order.platform}:${normalizeGrossMarginAccountName(order.accountName)}`;
+    const list = ordersByAccount.get(key) || [];
+    list.push(order);
+    ordersByAccount.set(key, list);
+  }
+  const mustFireByAccount = new Map<string, typeof mustFireRows>();
+  for (const row of mustFireRows) {
+    const key = normalizeGrossMarginAccountName(row.account);
+    const list = mustFireByAccount.get(key) || [];
+    list.push(row);
+    mustFireByAccount.set(key, list);
+  }
   const monitorRecords = rawRecords.map(record => {
-    const amount = matchMustFire(record, mustFireRows, getGrossMarginMonitorProjectName(record, projectSource.orders));
-    const currentStats = amount === undefined ? record.currentStats : { ...record.currentStats, mustFire: amount };
+    const normalizedAccount = normalizeGrossMarginAccountName(record.accountName);
+    const accountOrders = ordersByAccount.get(`${record.platform}:${normalizedAccount}`) || [];
+    const accountMustFireRows = record.platform === "bilibili" ? (mustFireByAccount.get(normalizedAccount) || []) : [];
+    const amount = accountMustFireRows.length
+      ? matchMustFire(record, accountMustFireRows, getGrossMarginMonitorProjectName(record, accountOrders))
+      : undefined;
+    if (amount === undefined) return record;
+    const currentStats = { ...record.currentStats, mustFire: amount };
     const metrics = buildGrossMarginMonitorMetrics(record.platform, record.targetStats, currentStats);
     return { ...record, currentStats, metrics, maxDifferencePercent: metrics.reduce((max, metric) => Math.max(max, metric.differencePercent), 0), highRisk: metrics.some(metric => metric.highRisk) };
   });
@@ -180,10 +206,10 @@ export async function getGrossMarginMonitorRecords() {
   await ensureGrossMarginDirs();
   const files = await fs.readdir(grossMarginMonitorRecordsPath());
   const records = (
-    await Promise.all(
-      files
-        .filter((file) => file.endsWith(".json"))
-        .map((file) => readJson<GrossMarginMonitorRecord>(path.join(grossMarginMonitorRecordsPath(), file)))
+    await mapWithConcurrency(
+      files.filter((file) => file.endsWith(".json")),
+      12,
+      (file) => readJson<GrossMarginMonitorRecord>(path.join(grossMarginMonitorRecordsPath(), file))
     )
   ).filter(Boolean) as GrossMarginMonitorRecord[];
 
@@ -533,23 +559,7 @@ function createGrossMarginRevisionConflictError(recordId: string) {
 }
 
 async function withGrossMarginMonitorRecordLock<T>(recordId: string, run: () => Promise<T>) {
-  const previous = grossMarginMonitorRecordQueues.get(recordId) ?? Promise.resolve();
-  let release!: () => void;
-  const current = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const next = previous.then(() => current, () => current);
-  grossMarginMonitorRecordQueues.set(recordId, next);
-
-  try {
-    await previous.catch(() => undefined);
-    return await run();
-  } finally {
-    release();
-    if (grossMarginMonitorRecordQueues.get(recordId) === next) {
-      grossMarginMonitorRecordQueues.delete(recordId);
-    }
-  }
+  return withMutationLock(grossMarginMonitorRecordQueues, recordId, run);
 }
 
 function normalizeGrossMarginPlaySamples(
@@ -663,7 +673,6 @@ function normalizeGrossMarginTargetStats(
   for (const service of allowedServices) {
     const value = normalizeGrossMarginMetricValue(stats?.[service]);
     if (value <= 0) continue;
-    if (service === "blueLink" && value <= 0) continue;
     normalized[service] = value;
   }
 
@@ -982,6 +991,7 @@ function formatGrossMarginServiceName(service: GrossMarginServiceKind) {
   if (service === "share") return "转发量";
   if (service === "favorite") return "收藏量";
   if (service === "danmaku") return "自定义弹幕";
+  if (service === "mustFire") return "必火";
   return "蓝链点击";
 }
 

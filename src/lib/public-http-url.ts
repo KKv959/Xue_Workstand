@@ -1,12 +1,31 @@
 import { promises as dns } from "dns";
 import { isIP } from "net";
-import { createWriteStream } from "fs";
+import { createWriteStream, promises as fs } from "fs";
+import { Transform } from "stream";
 import { pipeline } from "stream/promises";
 import { Agent, request } from "undici";
 
-export async function downloadPublicHttpMedia(value: string, target: string, options: { signal?: AbortSignal; headers?: Record<string, string> } = {}) {
+const DEFAULT_MAX_MEDIA_BYTES = 512 * 1024 * 1024;
+const CROSS_ORIGIN_SENSITIVE_HEADERS = new Set(["authorization", "cookie", "origin", "referer"]);
+
+function stripCrossOriginHeaders(headers: Record<string, string> | undefined) {
+  if (!headers) return undefined;
+  const filtered: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (!CROSS_ORIGIN_SENSITIVE_HEADERS.has(key.toLowerCase())) filtered[key] = value;
+  }
+  return filtered;
+}
+
+export async function downloadPublicHttpMedia(
+  value: string,
+  target: string,
+  options: { signal?: AbortSignal; headers?: Record<string, string>; maxBytes?: number } = {}
+) {
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_MEDIA_BYTES;
   const signal = AbortSignal.any([AbortSignal.timeout(10 * 60_000), ...(options.signal ? [options.signal] : [])]);
   let url = value;
+  let headers = options.headers;
   for (let redirects = 0; redirects <= 5; redirects += 1) {
     signal.throwIfAborted();
     const addresses = await assertPublicHttpUrl(url);
@@ -16,19 +35,42 @@ export async function downloadPublicHttpMedia(value: string, target: string, opt
       else callback(null, address.address, address.family);
     } } });
     try {
-      const response = await request(url, { dispatcher, signal, headers: options.headers });
+      const response = await request(url, { dispatcher, signal, headers });
       if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
         response.body.destroy();
         const location = Array.isArray(response.headers.location) ? response.headers.location[0] : response.headers.location;
         if (!location || redirects === 5) throw new Error("媒体链接重定向过多或缺少目标地址。");
-        url = new URL(location, url).href;
+        const nextUrl = new URL(location, url);
+        if (nextUrl.origin !== new URL(url).origin) headers = stripCrossOriginHeaders(headers);
+        url = nextUrl.href;
         continue;
       }
       if (response.statusCode < 200 || response.statusCode >= 300) {
         response.body.destroy();
         throw new Error(`媒体下载失败（HTTP ${response.statusCode}），请刷新媒体地址后重试。`);
       }
-      await pipeline(response.body, createWriteStream(target, { flags: "wx" }), { signal });
+      const contentLength = Number(Array.isArray(response.headers["content-length"]) ? response.headers["content-length"][0] : response.headers["content-length"]);
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        response.body.destroy();
+        throw new Error("远程媒体体积超过允许上限，已停止下载。");
+      }
+      let downloaded = 0;
+      const limiter = new Transform({
+        transform(chunk, _encoding, callback) {
+          downloaded += chunk.length;
+          if (downloaded > maxBytes) {
+            callback(new Error("远程媒体体积超过允许上限，已停止下载。"));
+            return;
+          }
+          callback(null, chunk);
+        }
+      });
+      try {
+        await pipeline(response.body, limiter, createWriteStream(target, { flags: "wx" }), { signal });
+      } catch (error) {
+        await fs.rm(target, { force: true }).catch(() => undefined);
+        throw error;
+      }
       return;
     } finally {
       await dispatcher.close();

@@ -28,7 +28,7 @@
 2026-10-27 查阅：
 
 - [DSPy](https://github.com/stanfordnlp/dspy)：将模型任务拆成明确的输入输出，并用固定样本比较效果。这里采用“原稿提炼 → 直接生成”的组织方式，没有引入 Python 框架、向量检索或自动优化器。
-- [Promptfoo](https://github.com/promptfoo/promptfoo)：固定素材进行回归对照。仓库已有该依赖，继续使用现有评测入口。
+- [Promptfoo](https://github.com/promptfoo/promptfoo)：固定素材进行回归对照。通过 `npm run eval:writer` 按需调用（`npx promptfoo`），不常驻安装于 `node_modules`。
 - [xhs-style-imitation](https://github.com/ninggui/xhs-style-imitation)：参考其从博主作品提炼风格的方向；未采用固定八维指纹和多阶段约束。
 - [stylometric-transfer](https://github.com/ngpepin/stylometric-transfer)：其量化指纹、规则及重试层不符合此次简化目标，且采用非商用许可，未复制或接入其代码。
 

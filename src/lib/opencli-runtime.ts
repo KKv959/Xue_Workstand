@@ -1,5 +1,6 @@
 import { execFile } from "child_process";
 import { promisify } from "util";
+import { createAbortError } from "./utils";
 
 const execFileAsync = promisify(execFile);
 const HIDDEN_CHILD_PROCESS_OPTIONS = { windowsHide: true };
@@ -453,10 +454,4 @@ function waitForOpenCliRetry(ms: number, signal?: AbortSignal) {
     };
     signal?.addEventListener("abort", abort, { once: true });
   });
-}
-
-function createAbortError() {
-  const error = new Error("任务已停止");
-  error.name = "AbortError";
-  return error;
 }

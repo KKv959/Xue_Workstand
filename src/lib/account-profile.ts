@@ -1,7 +1,7 @@
 import { buildOpenCliBrowserArgs, parseJsonish, runOpenCli, withSharedOpenCliBrowserSession } from "./opencli-runtime";
 import { browserUserAgent, normalizeRemoteImageUrl } from "./platform-links";
 import type { Platform, Video } from "./types";
-import { shortHash } from "./utils";
+import { isAbortError, shortHash } from "./utils";
 
 type ResolveAccountProfileInput = {
   platform: Platform;
@@ -399,8 +399,4 @@ function compactOpenCliError(message: string) {
 
 function formatErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : String(error || "");
-}
-
-function isAbortError(error: unknown, signal?: AbortSignal) {
-  return Boolean(signal?.aborted) || (error instanceof Error && (error.name === "AbortError" || /aborted|任务已停止/i.test(error.message)));
 }

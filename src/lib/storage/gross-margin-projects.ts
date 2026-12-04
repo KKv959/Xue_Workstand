@@ -5,10 +5,14 @@ import { shortHash } from "../utils";
 import type { GrossMarginProjectSource } from "../types";
 import { libraryRoot, normalizeStorageSegment } from "./core";
 import { readJsonFile, writeJsonFile } from "./fs";
+import { withMutationLock } from "./mutation-lock";
 import { parseStoredRecord, versionStoredRecord } from "./schemas";
 
 const defaultProjectSheetUrl = "https://doc.weixin.qq.com/sheet/e3_AZAA8QaHAAg6TaNa0YvQVyENOHn13?scode=ABQA4wclAAsf9prvNyAFQA1AYcAE4";
-const syncQueues = new Map<string, Promise<unknown>>();
+const globalProjectSync = globalThis as typeof globalThis & {
+  __styleWorkbenchGrossMarginProjectSyncQueues?: Map<string, Promise<unknown>>;
+};
+const syncQueues = globalProjectSync.__styleWorkbenchGrossMarginProjectSyncQueues ||= new Map<string, Promise<unknown>>();
 
 function sourceUrl() { return process.env.WECOM_PROJECT_SHEET_URL?.trim() || defaultProjectSheetUrl; }
 function cachePath(month: string, url: string) {
@@ -29,10 +33,7 @@ export async function syncGrossMarginProjectSource(options: { signal?: AbortSign
   const month = getGrossMarginProjectMonth();
   const url = sourceUrl();
   const target = cachePath(month, url);
-  const previous = syncQueues.get(target) || Promise.resolve();
-  const next = previous.catch(() => {
-    // 前一同步失败不能阻止后续重试；原调用方仍会收到失败。
-  }).then(async () => {
+  return withMutationLock(syncQueues, target, async () => {
     options.signal?.throwIfAborted();
     const content = await fetchWecomSheetContent(url, options);
     const orders = parseWecomProjectSheet(content, month);
@@ -43,7 +44,4 @@ export async function syncGrossMarginProjectSource(options: { signal?: AbortSign
     await writeJsonFile(target, versioned);
     return result;
   });
-  syncQueues.set(target, next);
-  try { return await next; }
-  finally { if (syncQueues.get(target) === next) syncQueues.delete(target); }
 }

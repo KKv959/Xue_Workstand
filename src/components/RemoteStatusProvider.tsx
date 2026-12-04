@@ -19,7 +19,17 @@ type RemoteStatusContextValue = {
 
 const RemoteStatusContext = createContext<RemoteStatusContextValue | null>(null);
 const STATUS_REFRESH_INTERVAL_MS = 60_000;
-const STATUS_TIMEOUT_MS = 5_000;
+const STATUS_TIMEOUT_MS = 8_000;
+const INITIAL_STATUS_DELAY_MS = 1_200;
+const FOCUS_STATUS_COOLDOWN_MS = 30_000;
+
+function remoteStatusSignature(value: RemoteStatusResponse | null) {
+  if (!value) return "";
+  return JSON.stringify({
+    app: value.app,
+    capabilities: value.capabilities
+  });
+}
 
 export function RemoteStatusProvider({
   children,
@@ -32,6 +42,8 @@ export function RemoteStatusProvider({
   const [connection, setConnection] = useState<RemoteConnectionState>("checking");
   const [error, setError] = useState("");
   const refreshPromiseRef = useRef<Promise<void> | null>(null);
+  const lastFetchedAtRef = useRef(0);
+  const lastSignatureRef = useRef("");
 
   const refresh = useCallback(async (options: { fresh?: boolean } = {}) => {
     if (refreshPromiseRef.current) return refreshPromiseRef.current;
@@ -40,7 +52,12 @@ export function RemoteStatusProvider({
     const timer = window.setTimeout(() => controller.abort(), STATUS_TIMEOUT_MS);
     const run = getRemoteStatus({ fresh: options.fresh, signal: controller.signal })
       .then((next) => {
-        setStatus(next);
+        lastFetchedAtRef.current = Date.now();
+        const nextSignature = remoteStatusSignature(next);
+        if (nextSignature !== lastSignatureRef.current) {
+          lastSignatureRef.current = nextSignature;
+          setStatus(next);
+        }
         setConnection(next.app.status === "degraded" ? "degraded" : "online");
         setError("");
       })
@@ -57,20 +74,29 @@ export function RemoteStatusProvider({
   }, []);
 
   useEffect(() => {
-    void refresh();
+    const initialTimer = window.setTimeout(() => {
+      void refresh();
+    }, INITIAL_STATUS_DELAY_MS);
     const interval = window.setInterval(() => {
       if (document.visibilityState === "visible") void refresh();
     }, STATUS_REFRESH_INTERVAL_MS);
-    // 网络恢复时才强制体检；切回窗口只读服务端 60 秒缓存，避免每次聚焦都启动 opencli / ffmpeg 检查。
+    // 网络恢复时才强制体检；切回窗口带冷却只读服务端 60 秒缓存，避免每次切 App 都争抢慢链路带宽。
+    const maybeRefresh = () => {
+      if (Date.now() - lastFetchedAtRef.current < FOCUS_STATUS_COOLDOWN_MS) return;
+      void refresh();
+    };
     const onAvailable = () => void refresh({ fresh: true });
-    const onFocus = () => void refresh();
+    const onFocus = () => {
+      if (document.visibilityState === "visible") maybeRefresh();
+    };
     const onVisibility = () => {
-      if (document.visibilityState === "visible") void refresh();
+      if (document.visibilityState === "visible") maybeRefresh();
     };
     window.addEventListener("online", onAvailable);
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
+      window.clearTimeout(initialTimer);
       window.clearInterval(interval);
       window.removeEventListener("online", onAvailable);
       window.removeEventListener("focus", onFocus);

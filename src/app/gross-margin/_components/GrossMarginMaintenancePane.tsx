@@ -142,6 +142,7 @@ export function GrossMarginMaintenancePane({
                 id="gross-project"
                 name="projectName"
                 autoComplete="off"
+                maxLength={80}
                 placeholder="手动填写项目名称"
                 value={projectName}
                 onChange={event => setProjectName(event.target.value)}

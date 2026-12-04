@@ -1,4 +1,5 @@
 import { Platform } from "./types";
+import { isAbortError, throwIfAborted } from "./utils";
 
 export type TranscriptCleanResult = {
   text: string;
@@ -115,18 +116,6 @@ export async function cleanTranscriptText(input: {
       fallbackReason: error instanceof Error ? `清洗模型失败：${error.message}` : "清洗模型失败，已回退到本地规则清洗。"
     };
   }
-}
-
-function throwIfAborted(signal?: AbortSignal) {
-  if (!signal?.aborted) return;
-  const error = new Error("任务已停止");
-  error.name = "AbortError";
-  throw error;
-}
-
-function isAbortError(error: unknown, signal?: AbortSignal) {
-  if (signal?.aborted) return true;
-  return error instanceof Error && (error.name === "AbortError" || /AbortError|aborted|任务已停止/i.test(error.message));
 }
 
 function buildChunkPrompt(input: {

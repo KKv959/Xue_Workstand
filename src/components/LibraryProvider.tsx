@@ -39,33 +39,41 @@ export function LibraryProvider({
   const [loading, setLoading] = useState(() => enabled && !libraryOverviewCache);
   const [error, setError] = useState("");
   const hasLibraryRef = useRef(Boolean(libraryOverviewCache));
+  const lastOverviewRef = useRef<LibraryOverviewResponse | null>(libraryOverviewCache);
+  const enabledRef = useRef(enabled);
+  const bootstrapRef = useRef(bootstrap);
+  enabledRef.current = enabled;
+  bootstrapRef.current = bootstrap;
   const refreshSeqRef = useRef(0);
 
   const refresh = useCallback(async (options: { force?: boolean } = {}) => {
-    if (!enabled && !options.force) return;
+    if (!enabledRef.current && !options.force) return;
     const refreshSeq = refreshSeqRef.current + 1;
     refreshSeqRef.current = refreshSeq;
     if (!hasLibraryRef.current) setLoading(true);
     setError("");
     try {
-      const overview = await loadLibraryOverview(options.force ?? true, bootstrap, window.location.search.slice(1));
+      const overview = await loadLibraryOverview(options.force ?? true, bootstrapRef.current, window.location.search.slice(1));
       if (refreshSeq !== refreshSeqRef.current) return;
       hasLibraryRef.current = true;
-      setLibrary(buildLibraryOverview(overview));
+      if (lastOverviewRef.current !== overview) {
+        lastOverviewRef.current = overview;
+        setLibrary(buildLibraryOverview(overview));
+      }
     } catch (err) {
       if (refreshSeq !== refreshSeqRef.current) return;
       setError(err instanceof Error ? err.message : "读取本地风格库失败，请确认 style-library 目录可访问。");
     } finally {
       if (refreshSeq === refreshSeqRef.current) setLoading(false);
     }
-  }, [enabled, bootstrap]);
+  }, []);
 
   useEffect(() => {
     if (!enabled) {
       setLoading(false);
       return;
     }
-    refresh({ force: false });
+    void refresh({ force: false });
   }, [enabled, refresh]);
 
   const effectiveLoading = enabled && !hasLibraryRef.current && !error ? true : loading;
@@ -94,8 +102,8 @@ function buildLibraryOverview(library: LibraryOverviewResponse): LibraryOverview
   };
 }
 
-export function preloadLibraryOverview(bootstrap: boolean) {
-  return loadLibraryOverview(false, bootstrap, "");
+export function preloadLibraryOverview(bootstrap: boolean, query = "") {
+  return loadLibraryOverview(false, bootstrap, query);
 }
 
 function loadLibraryOverview(force: boolean, bootstrap: boolean, query: string) {

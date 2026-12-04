@@ -60,8 +60,10 @@ export function useVideoStatsHydration({
       let refreshError: unknown = null;
       if (result.videos.some((video) => video.statsHydration?.status !== "failed")) {
         try {
-          await refresh();
-          await reloadSelectedAccountDetail({ force: true });
+          await Promise.all([
+            refresh(),
+            reloadSelectedAccountDetail({ force: true })
+          ]);
         } catch (err) {
           refreshError = err;
         }

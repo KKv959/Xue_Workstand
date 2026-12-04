@@ -131,6 +131,8 @@ export function useEngagementGeneration({
           setNotice(buildSuccessMessage(record));
         }).catch((error) => {
           setNotice(error instanceof Error ? error.message : "任务已完成，但读取互动素材结果失败。");
+        }).finally(() => {
+          resolvingEngagementJobIdsRef.current.delete(engagementJob.id);
         });
       } else {
         setNotice("任务已完成，但暂未收到互动素材结果，正在等待任务同步。");

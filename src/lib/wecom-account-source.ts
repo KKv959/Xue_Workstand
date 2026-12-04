@@ -27,10 +27,23 @@ type WecomResponse = {
   content?: string;
 };
 
-let cachedResult: AccountSourceResult | null = null;
-let refreshPromise: Promise<AccountSourceResult> | null = null;
-let lastRefreshError = "";
-let lastRefreshFailedAt = 0;
+type WecomAccountSourceState = {
+  cachedResult: AccountSourceResult | null;
+  refreshPromise: Promise<AccountSourceResult> | null;
+  lastRefreshError: string;
+  lastRefreshFailedAt: number;
+};
+
+const globalWecomSource = globalThis as typeof globalThis & {
+  __styleWorkbenchWecomAccountSource?: WecomAccountSourceState;
+};
+
+const wecomState = globalWecomSource.__styleWorkbenchWecomAccountSource ??= {
+  cachedResult: null,
+  refreshPromise: null,
+  lastRefreshError: "",
+  lastRefreshFailedAt: 0
+};
 
 export async function resolveGrossMarginAccounts(
   localAccounts: GrossMarginAccountPrice[],
@@ -46,8 +59,8 @@ export async function resolveGrossMarginAccounts(
     return { accounts: localAccounts, source: "local" };
   }
 
-  if (!cachedResult && options.persisted?.source === "wecom" && options.persisted.accounts.length) {
-    cachedResult = {
+  if (!wecomState.cachedResult && options.persisted?.source === "wecom" && options.persisted.accounts.length) {
+    wecomState.cachedResult = {
       accounts: options.persisted.accounts,
       source: "wecom",
       fetchedAt: options.persisted.fetchedAt
@@ -56,15 +69,15 @@ export async function resolveGrossMarginAccounts(
 
   const now = Date.now();
   if (options.cachedOnly) {
-    if (lastRefreshError) return resolveRefreshFailure(new Error(lastRefreshError), localAccounts, false);
-    return { ...(cachedResult || { accounts: localAccounts, source: "local" as const }), refreshing: Boolean(refreshPromise) };
+    if (wecomState.lastRefreshError) return resolveRefreshFailure(new Error(wecomState.lastRefreshError), localAccounts, false);
+    return { ...(wecomState.cachedResult || { accounts: localAccounts, source: "local" as const }), refreshing: Boolean(wecomState.refreshPromise) };
   }
-  if (!options.refresh && lastRefreshError && now - lastRefreshFailedAt < DEFAULT_CACHE_TTL_MS) {
-    return resolveRefreshFailure(new Error(lastRefreshError), localAccounts, false);
+  if (!options.refresh && wecomState.lastRefreshError && now - wecomState.lastRefreshFailedAt < DEFAULT_CACHE_TTL_MS) {
+    return resolveRefreshFailure(new Error(wecomState.lastRefreshError), localAccounts, false);
   }
-  if (cachedResult?.source === "wecom" && cachedResult.fetchedAt) {
-    const fetchedAt = Date.parse(cachedResult.fetchedAt);
-    if (!options.refresh && Number.isFinite(fetchedAt) && now - fetchedAt < cacheTtlMs()) return cachedResult;
+  if (wecomState.cachedResult?.source === "wecom" && wecomState.cachedResult.fetchedAt) {
+    const fetchedAt = Date.parse(wecomState.cachedResult.fetchedAt);
+    if (!options.refresh && Number.isFinite(fetchedAt) && now - fetchedAt < cacheTtlMs()) return wecomState.cachedResult;
   }
 
   if (options.refresh) {
@@ -76,17 +89,17 @@ export async function resolveGrossMarginAccounts(
   }
 
   void refreshGrossMarginAccounts(url, options.onFresh).catch((error) => {
-    lastRefreshError = formatWecomError(error);
-    lastRefreshFailedAt = Date.now();
-    console.warn(`[gross-margin-accounts] 在线账号表后台同步失败：${lastRefreshError}`);
+    wecomState.lastRefreshError = formatWecomError(error);
+    wecomState.lastRefreshFailedAt = Date.now();
+    console.warn(`[gross-margin-accounts] 在线账号表后台同步失败：${wecomState.lastRefreshError}`);
   });
 
-  if (cachedResult?.source === "wecom" && cachedResult.accounts.length) {
+  if (wecomState.cachedResult?.source === "wecom" && wecomState.cachedResult.accounts.length) {
     return {
-      ...cachedResult,
+      ...wecomState.cachedResult,
       refreshing: true,
-      warning: lastRefreshError
-        ? `在线账号表后台同步失败，当前展示上次成功缓存：${lastRefreshError}`
+      warning: wecomState.lastRefreshError
+        ? `在线账号表后台同步失败，当前展示上次成功缓存：${wecomState.lastRefreshError}`
         : "正在后台同步企业微信账号表，当前先展示上次成功缓存。"
     };
   }
@@ -95,8 +108,8 @@ export async function resolveGrossMarginAccounts(
     accounts: localAccounts,
     source: "local",
     refreshing: true,
-    warning: lastRefreshError
-      ? `在线账号表后台同步失败，当前使用本地账号缓存：${lastRefreshError}`
+    warning: wecomState.lastRefreshError
+      ? `在线账号表后台同步失败，当前使用本地账号缓存：${wecomState.lastRefreshError}`
       : "正在后台同步企业微信账号表，当前先展示本地账号缓存。"
   };
 }
@@ -105,8 +118,8 @@ function refreshGrossMarginAccounts(
   url: string,
   onFresh?: (result: AccountSourceResult) => Promise<void>
 ) {
-  if (refreshPromise) return refreshPromise;
-  refreshPromise = (async () => {
+  if (wecomState.refreshPromise) return wecomState.refreshPromise;
+  wecomState.refreshPromise = (async () => {
     const content = await fetchWecomSheetContent(url);
     const accounts = parseWecomAccountSheet(content);
     if (!accounts.length) throw new Error("在线表没有识别到抖音或 B 站账号");
@@ -116,29 +129,29 @@ function refreshGrossMarginAccounts(
       fetchedAt: new Date().toISOString()
     };
     await onFresh?.(result);
-    cachedResult = result;
-    lastRefreshError = "";
-    lastRefreshFailedAt = 0;
+    wecomState.cachedResult = result;
+    wecomState.lastRefreshError = "";
+    wecomState.lastRefreshFailedAt = 0;
     return result;
   })().finally(() => {
-    refreshPromise = null;
+    wecomState.refreshPromise = null;
   });
-  return refreshPromise;
+  return wecomState.refreshPromise;
 }
 
 function resolveRefreshFailure(error: unknown, localAccounts: GrossMarginAccountPrice[], recordFailure = true): AccountSourceResult {
   const detail = formatWecomError(error);
-  lastRefreshError = detail;
-  if (recordFailure) lastRefreshFailedAt = Date.now();
+  wecomState.lastRefreshError = detail;
+  if (recordFailure) wecomState.lastRefreshFailedAt = Date.now();
   if (process.env.WECOM_ACCOUNT_SHEET_FALLBACK_LOCAL === "0") {
     throw new Error(`读取企业微信账号表失败：${detail}`);
   }
-  const warning = cachedResult?.source === "wecom"
+  const warning = wecomState.cachedResult?.source === "wecom"
     ? `在线账号表同步失败，当前展示上次成功缓存：${detail}`
     : `在线账号表同步失败，当前使用本地账号缓存：${detail}`;
   if (recordFailure) console.warn(`[gross-margin-accounts] ${warning}`);
-  return cachedResult?.source === "wecom" && cachedResult.accounts.length
-    ? { ...cachedResult, warning, refreshing: false, fallback: true, fallbackReason: detail }
+  return wecomState.cachedResult?.source === "wecom" && wecomState.cachedResult.accounts.length
+    ? { ...wecomState.cachedResult, warning, refreshing: false, fallback: true, fallbackReason: detail }
     : { accounts: localAccounts, source: "local", warning, refreshing: false, fallback: true, fallbackReason: detail };
 }
 
@@ -150,7 +163,7 @@ export async function fetchWecomSheetContent(url: string, options: { signal?: Ab
     if (!response.task_id) throw new Error("企业微信表格内容任务缺少 task_id");
     options.signal?.throwIfAborted();
     await options.onProgress?.(attempt);
-    await wait(options.onProgress ? 1000 : 250);
+    await wait(options.onProgress ? 1000 : 250, options.signal);
     options.signal?.throwIfAborted();
     response = await callWecomDoc({ url, type: 2, task_id: response.task_id }, options.signal);
   }
@@ -180,7 +193,7 @@ async function callWecomDoc(input: Record<string, unknown>, signal?: AbortSignal
         throw new Error(`未检测到 ${command}，请先安装并登录 wecom-cli`);
       }
       if (isRetryableWecomError(error) && attempt < MAX_COMMAND_ATTEMPTS - 1) {
-        await wait(COMMAND_RETRY_BASE_DELAY_MS * 2 ** attempt);
+        await wait(COMMAND_RETRY_BASE_DELAY_MS * 2 ** attempt, signal);
         continue;
       }
       throw new Error(`wecom-cli 执行失败：${formatWecomError(error)}`);
@@ -347,8 +360,22 @@ function cacheTtlMs() {
   return Number.isFinite(parsed) ? Math.max(0, Math.min(parsed, 60 * 60 * 1000)) : DEFAULT_CACHE_TTL_MS;
 }
 
-function wait(ms: number) {
-  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+function wait(ms: number, signal?: AbortSignal) {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : Object.assign(new Error("任务已停止"), { name: "AbortError" }));
+  }
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      reject(signal?.reason instanceof Error ? signal.reason : Object.assign(new Error("任务已停止"), { name: "AbortError" }));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function isMissingExecutable(error: unknown) {

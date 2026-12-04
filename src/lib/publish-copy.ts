@@ -20,7 +20,7 @@ import type {
   PublishCopyTargetPlatform
 } from "./publish-copy-types";
 import type { Platform } from "./types";
-import { clampText, nowIso, shortHash, toNumber } from "./utils";
+import { clampText, isAbortError, nowIso, shortHash, throwIfAborted, toNumber } from "./utils";
 
 const MAX_QUERY_COUNT = 4;
 const SEARCH_LIMIT_PER_QUERY = 8;
@@ -650,17 +650,6 @@ function formatTargetPlatform(platform: PublishCopyTargetPlatform) {
 
 function formatPlatformName(platform: Platform) {
   return platform === "bilibili" ? "B站" : "抖音";
-}
-
-function throwIfAborted(signal?: AbortSignal) {
-  if (!signal?.aborted) return;
-  const error = new Error("任务已停止");
-  error.name = "AbortError";
-  throw error;
-}
-
-function isAbortError(error: unknown) {
-  return error instanceof Error && error.name === "AbortError";
 }
 
 const PUBLISH_QUERY_STOP_WORDS = new Set([

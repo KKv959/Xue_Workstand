@@ -43,6 +43,7 @@ const WATCHED_STORAGE_KEY = "style-workbench-watched-jobs";
 const ACTIVE_JOB_POLL_INTERVAL_MS = 1500;
 const INITIAL_TASK_REFRESH_DELAY_MS = 1600;
 const ROUTE_TASK_REFRESH_DELAY_MS = 800;
+const FOCUS_TASK_REFRESH_COOLDOWN_MS = 15_000;
 
 export function TaskProvider({ children, allowedKinds }: { children: React.ReactNode; allowedKinds?: JobKind[] }) {
   const pathname = usePathname();
@@ -55,6 +56,9 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
   const jobsRef = useRef<JobRecord[]>([]);
   const cursorRef = useRef<string | undefined>(undefined);
   const firstLoadRef = useRef(true);
+  const didInitialLoadRef = useRef(false);
+  const lastRefreshAtRef = useRef(0);
+  const hasActiveJobsRef = useRef(false);
   const mountedAtRef = useRef(Date.now());
   const fullJobCacheRef = useRef<Map<string, JobRecord>>(new Map());
   const initialFailureShownRef = useRef(false);
@@ -128,6 +132,7 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
           watchedRef.current
         );
         firstLoadRef.current = false;
+        lastRefreshAtRef.current = Date.now();
       } catch (err) {
         setReadError(err instanceof Error ? err.message : "读取任务状态失败");
       } finally {
@@ -149,7 +154,12 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
   useEffect(() => {
     const previousPathname = pathnameRef.current;
     pathnameRef.current = pathname;
-    setJobs((current) => mergeJobSummaries(current, fullJobCacheRef.current, hydrationErrorsRef.current, pathname));
+    setJobs((current) => {
+      if (!current.length) return current;
+      const merged = mergeJobSummaries(current, fullJobCacheRef.current, hydrationErrorsRef.current, pathname);
+      const changed = merged.some((item, index) => item !== current[index]);
+      return changed ? merged : current;
+    });
     if (previousPathname === pathname || firstLoadRef.current) return;
 
     const needsResultHydration = jobsRef.current.some((job, index) =>
@@ -170,7 +180,8 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
   }, [pathname, refreshJobs]);
 
   useEffect(() => {
-    if (libraryLoading) return;
+    if (libraryLoading || didInitialLoadRef.current) return;
+    didInitialLoadRef.current = true;
     const timeoutId = window.setTimeout(() => {
       void refreshJobs();
     }, INITIAL_TASK_REFRESH_DELAY_MS);
@@ -178,11 +189,18 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
   }, [refreshJobs, libraryLoading]);
 
   useEffect(() => {
-    const onFocus = () => {
+    const maybeRefresh = () => {
+      const now = Date.now();
+      if (!hasActiveJobsRef.current && lastRefreshAtRef.current > 0 && now - lastRefreshAtRef.current < FOCUS_TASK_REFRESH_COOLDOWN_MS) {
+        return;
+      }
       void refreshJobs();
     };
+    const onFocus = () => {
+      if (document.visibilityState === "visible") maybeRefresh();
+    };
     const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") void refreshJobs();
+      if (document.visibilityState === "visible") maybeRefresh();
     };
 
     window.addEventListener("focus", onFocus);
@@ -198,28 +216,47 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
     [jobs]
   );
   const hasActiveJobs = activeJobs.length > 0;
+  hasActiveJobsRef.current = hasActiveJobs;
 
-  // Active jobs continue running in the server process, so keep polling until they settle.
+  // Active jobs continue running in the server process, so keep polling while visible until they settle.
   useEffect(() => {
     if (!hasActiveJobs) return;
 
     let stopped = false;
     let timeoutId: number | undefined;
 
+    const scheduleNext = () => {
+      if (stopped || document.visibilityState !== "visible") return;
+      timeoutId = window.setTimeout(() => {
+        timeoutId = undefined;
+        void poll();
+      }, ACTIVE_JOB_POLL_INTERVAL_MS);
+    };
+
     const poll = async () => {
+      if (stopped || document.visibilityState !== "visible") return;
       try {
         await refreshJobs();
       } finally {
-        if (stopped) return;
-        timeoutId = window.setTimeout(() => {
-          void poll();
-        }, ACTIVE_JOB_POLL_INTERVAL_MS);
+        scheduleNext();
       }
     };
 
-    void poll();
+    const onVisibility = () => {
+      if (stopped) return;
+      if (document.visibilityState === "visible") {
+        if (timeoutId === undefined) void poll();
+      } else if (timeoutId !== undefined) {
+        window.clearTimeout(timeoutId);
+        timeoutId = undefined;
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibility);
+    if (document.visibilityState === "visible") void poll();
     return () => {
       stopped = true;
+      document.removeEventListener("visibilitychange", onVisibility);
       if (timeoutId !== undefined) window.clearTimeout(timeoutId);
     };
   }, [hasActiveJobs, refreshJobs]);

@@ -5,6 +5,7 @@ import { promises as fs } from "fs";
 import os from "os";
 import path from "path";
 import { promisify } from "util";
+import { createAbortError, isAbortError, throwIfAborted } from "./utils";
 import { assertPublicHttpUrl, downloadPublicHttpMedia } from "./public-http-url";
 import {
   buildOpenCliBrowserArgs,
@@ -1120,22 +1121,8 @@ function sleep(ms: number, signal?: AbortSignal) {
   });
 }
 
-function throwIfAborted(signal?: AbortSignal) {
-  if (signal?.aborted) throw createAbortError();
-}
-
-function isAbortError(error: unknown) {
-  return error instanceof Error && (error.name === "AbortError" || /aborted|任务已停止/i.test(error.message));
-}
-
 function ignoreNonAbortError(error: unknown) {
   if (isAbortError(error)) throw error;
-}
-
-function createAbortError() {
-  const error = new Error("任务已停止");
-  error.name = "AbortError";
-  return error;
 }
 
 function formatErrorDetail(error: unknown) {
@@ -1154,16 +1141,29 @@ async function resolveShareUrl(url: string, options: AbortableOptions = {}) {
   const timeout = setTimeout(() => controller.abort(), 20_000);
   options.signal?.addEventListener("abort", abort, { once: true });
   try {
-    throwIfAborted(options.signal);
-    const response = await fetch(url, {
-      method: "GET",
-      redirect: "follow",
-      signal: controller.signal,
-      headers: {
-        "User-Agent": browserUserAgent()
+    let current = url;
+    for (let redirects = 0; redirects <= 5; redirects += 1) {
+      throwIfAborted(options.signal);
+      await assertPublicHttpUrl(current);
+      const response = await fetch(current, {
+        method: "GET",
+        redirect: "manual",
+        signal: controller.signal,
+        headers: {
+          "User-Agent": browserUserAgent()
+        }
+      });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        await response.body?.cancel().catch(() => undefined);
+        const location = response.headers.get("location");
+        if (!location || redirects === 5) return current;
+        current = new URL(location, current).href;
+        continue;
       }
-    });
-    return response.url || url;
+      await response.body?.cancel().catch(() => undefined);
+      return response.url || current;
+    }
+    return current;
   } catch {
     if (options.signal?.aborted) throw createAbortError();
     return url;

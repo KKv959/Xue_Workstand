@@ -11,7 +11,7 @@ import type { BusyState } from "./_components/asset-view-utils";
 import { useAssetFeishuPublish } from "./_hooks/useAssetFeishuPublish";
 import { useEngagementGeneration } from "./_hooks/useEngagementGeneration";
 import { useFeedback } from "@/components/FeedbackProvider";
-import { useTasks } from "@/components/TaskProvider";
+import { useScopedTasks } from "@/components/TaskProvider";
 import { isTaskProgressMessage } from "@/lib/feedback-messages";
 import { ENGAGEMENT_RECORD_QUERY_PARAM } from "@/lib/job-links";
 import {
@@ -37,7 +37,7 @@ export default function AssetsPage() {
 function AssetsPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { activeJobs, recentJobs, startTask } = useTasks();
+  const { activeJobs, recentJobs, startTask } = useScopedTasks({ href: "/assets", kinds: ["engagement"] });
   const { notify } = useFeedback();
   const [sourceInput, setSourceInput] = useState("");
   const [includeComments, setIncludeComments] = useState(true);

@@ -7,6 +7,7 @@ import {
 import { getAccountSummary, markTranscriptFailed, resolveAccount } from "./storage";
 import { transcribeVideo } from "./transcription";
 import { Account, BatchTranscribeResult, Platform, Video } from "./types";
+import { isAbortError, throwIfAborted } from "./utils";
 
 export type BatchTranscribeInput = {
   platform: Platform;
@@ -249,22 +250,6 @@ async function processVideo(
   }
   appendVideoResult(result, event);
   await hooks.onVideoResult?.(event);
-}
-
-function throwIfAborted(signal?: AbortSignal) {
-  if (signal?.aborted) {
-    throw createAbortError();
-  }
-}
-
-function isAbortError(error: unknown) {
-  return error instanceof Error && (error.name === "AbortError" || /aborted|任务已停止/i.test(error.message));
-}
-
-function createAbortError() {
-  const error = new Error("任务已停止");
-  error.name = "AbortError";
-  return error;
 }
 
 function appendVideoResult(result: BatchTranscribeResult, event: BatchTranscribeVideoEvent) {

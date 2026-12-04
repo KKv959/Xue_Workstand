@@ -3,9 +3,9 @@ import { imageModelBatch } from "@/lib/image-model-batch";
 import { imageModelLabel } from "@/lib/image-profile-options";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useTasks } from "@/components/TaskProvider";
+import { useScopedTasks } from "@/components/TaskProvider";
 import { confirmDiscardUnsavedChanges } from "@/components/UnsavedChangesGuard";
-import { deleteImageGenerationRecords, restoreLibraryTrashOperation, getImageGenerationConfig, getImageGenerationRecord, getCachedImageRecords, getImageRecords, invalidateImageRecordsCache, uploadImageReferences } from "@/lib/client";
+import { deleteImageGenerationRecords, restoreLibraryTrashOperation, getCachedImageGenerationConfig, getImageGenerationConfig, getImageGenerationRecord, getCachedImageRecords, getImageRecords, invalidateImageRecordsCache, uploadImageReferences } from "@/lib/client";
 import { imageGenerationInputSchema, type ImageFile, type ImageGenerationConfig, type ImageGenerationInput, type ImageGenerationRecord, type ImageGenerationSummary } from "@/lib/image-generation-types";
 import { imageMentionToken, imageMentionPattern, resolveImageMentions, appendImageMention, removeImageMention } from "@/lib/image-mentions";
 
@@ -16,10 +16,10 @@ export function useImageWorkbench() {
   const router = useRouter();
   const search = useSearchParams();
   const id = search.get("recordId") || "";
-  const { jobs, startTask, cancelTask } = useTasks();
-  const [config, setConfig] = useState<ImageGenerationConfig | null>(null);
-  const [form, setForm] = useState<ImageGenerationInput>(() => emptyForm());
-  const [baseline, setBaseline] = useState(() => JSON.stringify(emptyForm()));
+  const { jobs, startTask, cancelTask } = useScopedTasks({ kinds: ["image-generation"] });
+  const [config, setConfig] = useState<ImageGenerationConfig | null>(() => getCachedImageGenerationConfig());
+  const [form, setForm] = useState<ImageGenerationInput>(() => emptyForm(getCachedImageGenerationConfig()?.defaultProfileId));
+  const [baseline, setBaseline] = useState(() => JSON.stringify(emptyForm(getCachedImageGenerationConfig()?.defaultProfileId)));
   const [references, setReferences] = useState<ImageFile[]>([]);
   const [recordReferences, setRecordReferences] = useState<ImageFile[]>([]);
   const [records, setRecords] = useState<ImageGenerationSummary[]>(() => getCachedImageRecords()?.records || []);

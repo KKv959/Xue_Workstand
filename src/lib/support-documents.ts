@@ -1,13 +1,12 @@
 import { execFile } from "child_process";
 import { randomBytes } from "crypto";
-import { promises as dns } from "dns";
-import { isIP } from "net";
 import { promisify } from "util";
 import { extractFeishuSupportDocumentRefs, fetchFeishuSupportDocuments, hasFeishuDocLink } from "./feishu";
 import { runOpenCli } from "./opencli-runtime";
 import { extractLinksFromInput } from "./platform-links";
+import { assertPublicHttpUrl } from "./public-http-url";
 import { readSupportDocumentCache, writeSupportDocumentCache } from "./storage/support-documents";
-import { clampText } from "./utils";
+import { clampText, isAbortError, throwIfAborted } from "./utils";
 
 const execFileAsync = promisify(execFile);
 const MAX_SUPPORT_DOCUMENTS = 4;
@@ -571,35 +570,14 @@ function uniqueHttpUrls(input: string) {
 }
 
 async function assertPublicRemoteUrl(url: string) {
-  const parsed = new URL(url);
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") throw new Error("只支持 HTTP/HTTPS 公开链接");
-  const host = parsed.hostname.toLowerCase();
-  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) {
-    throw new Error("支持文档不能指向本机或内网地址");
+  try {
+    await assertPublicHttpUrl(url);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "";
+    if (/HTTP\/HTTPS/.test(message)) throw new Error("只支持 HTTP/HTTPS 公开链接");
+    if (/本机或内网/.test(message)) throw new Error("支持文档不能指向本机或内网地址");
+    throw error;
   }
-
-  const addresses = isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true, verbatim: true });
-  if (!addresses.length || addresses.some(({ address }) => isPrivateAddress(address))) {
-    throw new Error("支持文档不能指向本机或内网地址");
-  }
-}
-
-function isPrivateAddress(address: string) {
-  const normalized = address.toLowerCase();
-  if (normalized.startsWith("::ffff:")) return isPrivateAddress(normalized.slice(7));
-  if (isIP(normalized) === 4) {
-    const parts = normalized.split(".").map(Number);
-    const [a, b] = parts;
-    return a === 0 || a === 10 || a === 127 || a >= 224 ||
-      (a === 100 && b >= 64 && b <= 127) ||
-      (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168);
-  }
-  if (isIP(normalized) === 6) {
-    return normalized === "::" || normalized === "::1" || /^(?:fc|fd)/.test(normalized) || /^fe[89ab]/.test(normalized);
-  }
-  return true;
 }
 
 function findCliTextResult(value: unknown) {
@@ -654,17 +632,6 @@ function waitWithSignal(ms: number, signal?: AbortSignal) {
     };
     signal?.addEventListener("abort", abort, { once: true });
   });
-}
-
-function throwIfAborted(signal?: AbortSignal) {
-  if (!signal?.aborted) return;
-  const error = new Error("任务已停止");
-  error.name = "AbortError";
-  throw error;
-}
-
-function isAbortError(error: unknown, signal?: AbortSignal) {
-  return Boolean(signal?.aborted || (error instanceof Error && (error.name === "AbortError" || /aborted|任务已停止/i.test(error.message))));
 }
 
 function isMissingExecutable(error: unknown) {

@@ -80,17 +80,16 @@
 }
 
 @media (min-width: 1181px) {
-  :is(.projects-page, .assets-page, .writer-page, .gross-margin-page) {
+  :is(.assets-page, .writer-page, .gross-margin-page) {
     grid-template-rows: auto minmax(0, 1fr);
     height: var(--workspace-page-height);
   }
 
-  :is(.projects-page, .assets-page, .writer-page, .gross-margin-page):has(> .notice),
-  :is(.projects-page, .assets-page, .writer-page, .gross-margin-page):has(> .error) {
+  :is(.assets-page, .writer-page, .gross-margin-page):has(> .notice),
+  :is(.assets-page, .writer-page, .gross-margin-page):has(> .error) {
     grid-template-rows: auto auto minmax(0, 1fr);
   }
 
-  :is(.projects-page:has(> .notice), .projects-page:has(> .error)) > .project-workspace,
   :is(.assets-page:has(> .notice), .assets-page:has(> .error)) > :is(.assets-workspace, .engagement-workbench),
   :is(.writer-page:has(> .notice), .writer-page:has(> .error)) > .writer-workbench,
   :is(.gross-margin-page:has(> .notice), .gross-margin-page:has(> .error)) > .gross-margin-workspace {
@@ -114,7 +113,6 @@
   .library-page > .panel.three-pane,
   .library-page > .panel.three-pane.library-workspace,
   .assets-page > :is(.panel.three-pane, .engagement-workbench),
-  .projects-page > .project-workspace,
   .writer-page > .writer-workbench,
   .gross-margin-page > .gross-margin-workspace {
     min-height: 0;

@@ -28,6 +28,7 @@ import {
 import { shortHash } from "./utils";
 
 const DOUYIN_VIDEO_STATS_CACHE_TTL_MS = 3 * 60 * 1000;
+const DOUYIN_VIDEO_STATS_CACHE_MAX_ENTRIES = 200;
 const MONITOR_REFRESH_LOG_PREFIX = "[gross-margin-monitor]";
 const DEFAULT_MONITOR_REFRESH_CONCURRENCY = 6;
 const MAX_MONITOR_REFRESH_CONCURRENCY = 6;
@@ -39,6 +40,40 @@ const douyinSingleVideoStatsCache = new Map<
     promise: ReturnType<typeof getDouyinVideoStatsByUrl>;
   }
 >();
+
+function raceWithAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : Object.assign(new Error("任务已停止"), { name: "AbortError" }));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason instanceof Error ? signal.reason : Object.assign(new Error("任务已停止"), { name: "AbortError" }));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
+function pruneDouyinVideoStatsCache(now: number) {
+  for (const [key, entry] of douyinSingleVideoStatsCache.entries()) {
+    if (entry.expiresAt <= now) douyinSingleVideoStatsCache.delete(key);
+  }
+  while (douyinSingleVideoStatsCache.size >= DOUYIN_VIDEO_STATS_CACHE_MAX_ENTRIES) {
+    const oldestKey = douyinSingleVideoStatsCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    douyinSingleVideoStatsCache.delete(oldestKey);
+  }
+}
 
 type MonitorFetchedStats =
   | Awaited<ReturnType<typeof getBilibiliVideoStatsByUrl>>
@@ -374,13 +409,13 @@ function getCachedDouyinVideoStatsByUrl(url: string, options: {
       ok: true,
       meta: options.timingMeta
     });
-    return existing.promise;
+    return raceWithAbortSignal(existing.promise, options.signal);
   }
 
+  pruneDouyinVideoStatsCache(now);
   const pending = getDouyinVideoStatsByUrl(url, {
     onTiming: options.onTiming,
-    timingMeta: options.timingMeta,
-    signal: options.signal
+    timingMeta: options.timingMeta
   }).catch((error) => {
     const current = douyinSingleVideoStatsCache.get(cacheKey);
     if (current?.promise === pending) douyinSingleVideoStatsCache.delete(cacheKey);
@@ -390,7 +425,7 @@ function getCachedDouyinVideoStatsByUrl(url: string, options: {
     expiresAt: now + DOUYIN_VIDEO_STATS_CACHE_TTL_MS,
     promise: pending
   });
-  return pending;
+  return raceWithAbortSignal(pending, options.signal);
 }
 
 type MonitorTimingMeta = Record<string, string | number | boolean | null | undefined>;

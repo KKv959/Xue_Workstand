@@ -2,7 +2,7 @@
 
 import { WorkbenchSelect } from "@/components/WorkbenchSelect";
 
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import { ArrowDown, ArrowUp, ListChecks, Download, Search, Trash2, WandSparkles, X } from "lucide-react";
 import { formatNumber } from "@/components/Formatters";
 import { StatusPill } from "@/components/StatusPill";
@@ -75,8 +75,9 @@ export const VideoTable = memo(function VideoTable({
     { label: "评论", mode: "comments" },
     { label: "收藏", mode: "favorites" }
   ];
-  const allVisibleSelected = Boolean(videos.length && videos.every((video) => selectedVideoIds.includes(video.id)));
-  const selectedVisibleVideos = videos.filter((video) => selectedVideoIds.includes(video.id));
+  const selectedVideoIdSet = useMemo(() => new Set(selectedVideoIds), [selectedVideoIds]);
+  const allVisibleSelected = Boolean(videos.length && videos.every((video) => selectedVideoIdSet.has(video.id)));
+  const selectedVisibleVideos = videos.filter((video) => selectedVideoIdSet.has(video.id));
   const selectedPendingCount = selectedVisibleVideos.filter((video) => video.transcriptStatus !== "completed").length;
   const selectedCompletedCount = selectedVisibleVideos.length - selectedPendingCount;
 
@@ -179,7 +180,7 @@ export const VideoTable = memo(function VideoTable({
                 const hasSeparateTopics = topicStart > 0 && Boolean(video.title.slice(0, topicStart).trim());
                 const displayTitle = hasSeparateTopics ? video.title.slice(0, topicStart).trim() : video.title;
                 const topics = hasSeparateTopics ? video.title.slice(topicStart) : "";
-                const checked = selectedVideoIds.includes(video.id);
+                const checked = selectedVideoIdSet.has(video.id);
                 const primaryMetric = getPrimaryMetric(video);
                 const primaryLabel = video.platform === "douyin" ? "热度" : "播放";
                 const primaryValue = video.platform === "douyin" ? video.hotScore : video.stats.views;

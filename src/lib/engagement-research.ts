@@ -442,16 +442,27 @@ export function selectVoiceReferenceSamples(samples: HotCommentSample[], platfor
   });
   const chosen: HotCommentSample[] = [];
   const seen = new Set<string>();
+  const activeGroups = new Set<string>();
+  const maxPerComment = charBudget / Math.max(8, groups.length);
+  // 与 JSON.stringify(groupCommentVoiceReferences(chosen)).length 保持逐字符一致，避免 O(N^2) 重复序列化。
+  let currentJsonLength = 2;
   for (let i = 0; queues.some((queue) => i < queue.length); i++) {
+    if (currentJsonLength + 4 > charBudget) break;
     for (const queue of queues) {
       const row = queue[i];
       if (!row) continue;
       const key = commentCorpusKey(row.text);
       if (!key || seen.has(key)) continue;
       // 单条超长评论不能占去整份参考的大半预算；跳过整条，不改写原文。
-      if (row.text.length > charBudget / Math.max(8, groups.length)) continue;
-      const next = [...chosen, row];
-      if (JSON.stringify(groupCommentVoiceReferences(next)).length > charBudget) continue;
+      if (row.text.length > maxPerComment) continue;
+      const sourceKey = videoCommentSourceKey(row.platform, row.videoId);
+      const isExistingGroup = activeGroups.has(sourceKey);
+      const deltaLength = isExistingGroup
+        ? 1 + JSON.stringify(row.text).length
+        : (activeGroups.size > 0 ? 1 : 0) + JSON.stringify({ platform: row.platform, title: row.videoTitle, comments: [row.text] }).length;
+      if (currentJsonLength + deltaLength > charBudget) continue;
+      currentJsonLength += deltaLength;
+      activeGroups.add(sourceKey);
       chosen.push(row);
       seen.add(key);
     }
@@ -679,10 +690,15 @@ function isMarketingClaimComment(comment: string) {
 
 function calculateRepeatedTemplateRatio(comments: string[]) {
   const compact = comments.map(commentTemplateKey);
+  const ngrams = compact.map((value) => (value ? characterNgrams(value, 2) : null));
   const repeatedIndexes = new Set<number>();
   for (let left = 0; left < compact.length; left += 1) {
+    const leftParts = ngrams[left];
+    if (!leftParts) continue;
     for (let right = left + 1; right < compact.length; right += 1) {
-      if (commentTemplateSimilarity(compact[left], compact[right]) < 0.54) continue;
+      const rightParts = ngrams[right];
+      if (!rightParts) continue;
+      if (ngramSetSimilarity(leftParts, rightParts) < 0.54) continue;
       repeatedIndexes.add(left);
       repeatedIndexes.add(right);
     }
@@ -713,10 +729,7 @@ function commentTemplateKey(comment: string) {
     .slice(0, 120);
 }
 
-function commentTemplateSimilarity(left: string, right: string) {
-  if (!left || !right) return 0;
-  const leftParts = characterNgrams(left, 2);
-  const rightParts = characterNgrams(right, 2);
+function ngramSetSimilarity(leftParts: Set<string>, rightParts: Set<string>) {
   let intersection = 0;
   for (const part of leftParts) {
     if (rightParts.has(part)) intersection += 1;

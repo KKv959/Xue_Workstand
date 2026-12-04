@@ -27,8 +27,8 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "metrics:pipeline": "node scripts/report-pipeline-metrics.mjs",
-    "eval:writer": "promptfoo eval -c evals/promptfooconfig.yaml --no-share",
-    "eval:writer:view": "promptfoo view",
+    "eval:writer": "npx --yes promptfoo@0.123.0 eval -c evals/promptfooconfig.yaml --no-share",
+    "eval:writer:view": "npx --yes promptfoo@0.123.0 view",
     "check:library": "node scripts/check-library-consistency.mjs",
     "check:library:repair": "node scripts/check-library-consistency.mjs --repair",
     "engagement:refresh-style": "node scripts/refresh-engagement-comment-benchmarks.mjs"
@@ -63,7 +63,6 @@
     "eslint": "^9.17.0",
     "eslint-config-next": "^15.5.23",
     "playwright": "^1.60.0",
-    "promptfoo": "^0.123.0",
     "tsx": "^4.23.12",
     "typescript": "^5.7.2",
     "vite": "8.0.13"

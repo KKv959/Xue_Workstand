@@ -17,12 +17,14 @@ export type WriterStyleCard = {
 
 type UseWriterReferenceDetailsInput = {
   accounts: AccountListItem[];
+  enabled?: boolean;
   references: WriteStyleReferenceInput[];
   setNotice: Dispatch<SetStateAction<string>>;
 };
 
 export function useWriterReferenceDetails({
   accounts,
+  enabled = true,
   references,
   setNotice
 }: UseWriterReferenceDetailsInput) {
@@ -48,14 +50,14 @@ export function useWriterReferenceDetails({
         };
         const cached = getCachedAccountDetail(input);
         if (cached) cachedStyles[key] = cached.style;
-        else missing.push({ key, load: () => cachedGetAccountDetail(input) });
+        else if (enabled) missing.push({ key, load: () => cachedGetAccountDetail(input) });
       }
     }
 
     setStyles(cachedStyles);
     setErrors({});
     setLoadingKeys(missing.map((item) => item.key));
-    if (!missing.length) return;
+    if (!enabled || !missing.length) return;
 
     missing.forEach(async ({ key, load }) => {
       try {
@@ -74,7 +76,7 @@ export function useWriterReferenceDetails({
     return () => {
       ignore = true;
     };
-  }, [accounts, references, setNotice]);
+  }, [accounts, enabled, references, setNotice]);
 
   return useMemo(() => {
     const styleCards = references.flatMap((reference): WriterStyleCard[] => {

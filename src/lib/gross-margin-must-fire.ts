@@ -4,6 +4,7 @@ import { normalizeGrossMarginAccountName } from "./gross-margin-account-names";
 import { getVideoComparableKey } from "./platform-links";
 import type { GrossMarginMonitorRecord } from "./types";
 import { libraryRoot } from "./storage/core";
+import { withMutationLock } from "./storage/mutation-lock";
 import { readJsonFile, writeJsonFile } from "./storage/fs";
 import { mustFireCacheSchema } from "./storage/schemas";
 
@@ -47,17 +48,19 @@ export function parseMustFireSheet(content: string): MustFireRow[] {
   if (!headers.length || !rows.length) throw new Error("未识别到必火投放表及有效记录，请检查表头；原缓存保留。");
   return rows;
 }
-let queue: Promise<unknown> = Promise.resolve();
+const globalMustFire = globalThis as typeof globalThis & {
+  __styleWorkbenchMustFireQueues?: Map<string, Promise<unknown>>;
+};
+const mustFireQueues = globalMustFire.__styleWorkbenchMustFireQueues ||= new Map<string, Promise<unknown>>();
+
 export async function syncMustFire(options: { signal?: AbortSignal; onProgress: (attempt: number) => Promise<void> }) {
-  const run = queue.catch(() => { /* 前次失败已返回调用方，允许手动重试。 */ }).then(async () => {
+  return withMutationLock(mustFireQueues, cachePath(), async () => {
     const rows = parseMustFireSheet(await fetchWecomSheetContent(MUST_FIRE_URL, options));
     options.signal?.throwIfAborted();
     const cache = mustFireCacheSchema.parse({ schemaVersion: 1, fetchedAt: new Date().toISOString(), rows });
     await writeJsonFile(cachePath(), cache);
     return rows.length;
   });
-  queue = run;
-  return run;
 }
 const normalizeProject = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[\s・·.\-]/g, "");
 export function matchMustFire(record: GrossMarginMonitorRecord, rows: MustFireRow[], projectName: string) {

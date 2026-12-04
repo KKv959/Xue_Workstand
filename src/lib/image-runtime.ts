@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { fetch as undiciFetch, ProxyAgent, FormData } from "undici";
+import { fetch as undiciFetch, FormData } from "undici";
+import { chatDispatcher } from "./model-runtime";
 
 type ImageServiceErrorKind = "auth" | "quota" | "rate_limit" | "model_unavailable" | "request" | "server";
 
@@ -62,7 +63,7 @@ export async function callImageApi(input: {
   if (!input.config.apiKey) throw new Error("未配置 IMAGE_API_KEY，无法生成图片。");
   const timeout = AbortSignal.timeout(300_000);
   const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
-  const dispatcher = input.config.proxyUrl ? new ProxyAgent(input.config.proxyUrl) : undefined;
+  const dispatcher = chatDispatcher(input.config.proxyUrl);
   try {
     signal.throwIfAborted();
     const params = { model: input.config.model, prompt: input.prompt, size: input.config.size, quality: input.config.quality, output_format: input.config.format, n: 1 };
@@ -104,8 +105,6 @@ export async function callImageApi(input: {
     if (timeout.aborted) throw new Error("图片生成超过 5 分钟，请检查服务状态后重试。");
     if (error instanceof TypeError || error instanceof SyntaxError) throw new Error("图片服务连接失败或响应无效，请检查服务地址、代理设置和网络。");
     throw error;
-  } finally {
-    await dispatcher?.close();
   }
 }
 

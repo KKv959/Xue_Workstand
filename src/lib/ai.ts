@@ -31,7 +31,7 @@ import {
   WriteVariantFailure,
   WriteVariantResult
 } from "./types";
-import { clampText, makeTitleFromPrompt, nowIso, shortHash } from "./utils";
+import { clampText, isAbortError as isBaseAbortError, makeTitleFromPrompt, nowIso, shortHash, throwIfAborted } from "./utils";
 import {
   fetchSupportDocuments,
   hasPlainSupportText,
@@ -995,7 +995,7 @@ function parseChatCompletionStreamEvent(rawEvent: string) {
   let completed = false;
   let serviceTier: string | undefined;
   const lines = rawEvent
-    .split("\n")
+    .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
   const dataLines = lines
@@ -1067,7 +1067,7 @@ function parseChatCompletionEventStreamWithMeta(body: string) {
   let aggregatedText = "";
   let serviceTier: string | undefined;
 
-  for (const rawEvent of body.split("\n\n")) {
+  for (const rawEvent of body.split(/\r?\n\r?\n/)) {
     const event = parseChatCompletionStreamEvent(rawEvent);
     serviceTier = event.serviceTier || serviceTier;
     if (event.delta) aggregatedText += event.delta;
@@ -1368,17 +1368,8 @@ function completeStyleGeneration(messages: ChatMessage[], options: { signal?: Ab
   });
 }
 
-function throwIfAborted(signal?: AbortSignal) {
-  if (!signal?.aborted) return;
-  const error = new Error("任务已停止");
-  error.name = "AbortError";
-  throw error;
-}
-
 function isAbortError(error: unknown) {
-  if (error instanceof StreamResponseTextError) return isAbortError(error.originalError);
-  if (!(error instanceof Error)) return false;
-  return error.name === "AbortError" || /任务已停止|aborted/i.test(error.message);
+  return isBaseAbortError(error instanceof StreamResponseTextError ? error.originalError : error);
 }
 
 async function parseResponseApiBody(response: ModelResponseBody) {
@@ -1417,7 +1408,7 @@ function parseResponseEventStreamWithMeta(body: string, requireCompleted = false
   let serviceTier: string | undefined;
   const usedTools = new Set<string>();
 
-  for (const rawEvent of body.split("\n\n")) {
+  for (const rawEvent of body.split(/\r?\n\r?\n/)) {
     const lines = rawEvent
       .split("\n")
       .map((line) => line.trim())

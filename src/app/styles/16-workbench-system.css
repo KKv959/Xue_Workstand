@@ -164,7 +164,7 @@
 
 .account-list-button,
 .video-table tbody tr,
-.writer-history-list > *,
+.writer-library-list > *,
 .engagement-history-pane .list-button,
 .douyin-hotlist-item,
 .gross-monitor-card {
@@ -180,7 +180,7 @@
   contain-intrinsic-size: auto 58px;
 }
 
-.writer-history-list > * {
+.writer-library-list > * {
   contain-intrinsic-size: auto 72px;
 }
 

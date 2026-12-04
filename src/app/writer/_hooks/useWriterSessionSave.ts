@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import type { WriteStyleReferenceInput } from "@/lib/types";
 
 type SessionInput = {
@@ -18,7 +18,7 @@ export function useWriterSessionSave(key: string, enabled: boolean, input: Sessi
   const flush = useRef<() => void>(() => {});
   const { styleRefs, prompt, sourceText, useWebResearch, revisionInstruction, revisionMode } = input;
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     flush.current = () => {
       if (timer.current !== null) clearTimeout(timer.current);
       timer.current = null;
@@ -32,7 +32,7 @@ export function useWriterSessionSave(key: string, enabled: boolean, input: Sessi
     };
   }, [key, onError]);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (!enabled) return;
     pending.current = { styleRefs, prompt, sourceText, useWebResearch, revisionInstruction, revisionMode };
     if (timer.current !== null) clearTimeout(timer.current);

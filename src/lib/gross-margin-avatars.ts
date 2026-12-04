@@ -16,6 +16,9 @@ let active = 0;
 // Normalized aliases share one file; a missing cache is populated lazily once.
 export async function getGrossMarginMonitorAvatar(record: GrossMarginMonitorRecord, signal?: AbortSignal) {
   if (record.platform !== "bilibili") throw Object.assign(new Error("此账号不支持 B站头像。"), { status: 400 });
+  if (signal?.aborted) {
+    throw new Error(`加载账号头像失败，请刷新页面重试。${signal.reason instanceof Error ? signal.reason.message : "请求已取消"}`);
+  }
   const name = normalizeGrossMarginAccountName(record.accountName) || record.videoKey;
   const key = normalizeStorageSegment(createHash("sha256").update(`bilibili:${name}`).digest("hex"), "头像缓存 ID");
   const target = path.join(libraryRoot(), "gross-margin", "avatar-cache", `${key}.image`);
@@ -26,11 +29,12 @@ export async function getGrossMarginMonitorAvatar(record: GrossMarginMonitorReco
     } else {
       let pending = inFlight.get(target);
       if (!pending) {
-        pending = downloadAndCache(record.videoUrl, target, signal);
+        pending = downloadAndCache(record.videoUrl, target).finally(() => {
+          if (inFlight.get(target) === pending) inFlight.delete(target);
+        });
         inFlight.set(target, pending);
       }
-      try { bytes = await pending; }
-      finally { if (inFlight.get(target) === pending) inFlight.delete(target); }
+      bytes = await raceAvatarSignal(pending, signal);
     }
     return { bytes, contentType: `image/${detectImageFormat(bytes)}` };
   } catch (error) {
@@ -38,12 +42,26 @@ export async function getGrossMarginMonitorAvatar(record: GrossMarginMonitorReco
   }
 }
 
-async function downloadAndCache(videoUrl: string, target: string, signal?: AbortSignal) {
+function raceAvatarSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(signal.reason instanceof Error ? signal.reason : Object.assign(new Error("请求已取消"), { name: "AbortError" }));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason instanceof Error ? signal.reason : Object.assign(new Error("请求已取消"), { name: "AbortError" }));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
+      (error) => { signal.removeEventListener("abort", onAbort); reject(error); }
+    );
+  });
+}
+
+async function downloadAndCache(videoUrl: string, target: string) {
   if (active < 4) active += 1;
   else await new Promise<void>(resolve => waiting.push(resolve));
   try {
-    const timeout = AbortSignal.timeout(15_000);
-    const fetchSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const fetchSignal = AbortSignal.timeout(15_000);
     fetchSignal.throwIfAborted();
     const source = new URL(await getBilibiliVideoAuthorAvatarByUrl(videoUrl, fetchSignal));
     // Only B站's image CDN is allowed; redirects cannot turn this into a generic proxy.

@@ -73,7 +73,7 @@ const mutationSchema = z.discriminatedUnion("action", [
     platform: platformSchema,
     accountName: z.string().trim().optional(),
     projectName: z.string().trim().optional(),
-    maintenanceProjectName: z.string().trim().optional(),
+    maintenanceProjectName: z.string().trim().max(80, "项目名太长").optional(),
     projectOrderId: z.string().trim().min(1, "请选择维护项目").optional(),
     videoUrl: z.string().trim().min(1, "请填写视频链接"),
     sourceText: z.string().min(1, "监控记录缺少维护目标文案"),
@@ -142,27 +142,27 @@ export async function POST(request: Request) {
     }
     if (input.action === "saveMonitorRecord") {
       const record = await saveMonitorRecordFromInput(input);
-      return { record, library: await getGrossMarginLibrary() };
+      return { record, library: await getGrossMarginLibrary({ cachedAccountsOnly: true }) };
     }
     if (input.action === "bulkSaveMonitorRecords") {
       const result = await bulkSaveMonitorRecordsFromInput(input);
-      return { ...result, library: await getGrossMarginLibrary() };
+      return { ...result, library: await getGrossMarginLibrary({ cachedAccountsOnly: true }) };
     }
     if (input.action === "refreshMonitorRecord") {
       const record = await refreshGrossMarginMonitorRecord(input.recordId, { signal: request.signal });
-      return { record, library: await getGrossMarginLibrary() };
+      return { record, library: await getGrossMarginLibrary({ cachedAccountsOnly: true }) };
     }
     if (input.action === "refreshMonitorRecords") {
       const records = await refreshGrossMarginMonitorRecords(input.recordIds, { signal: request.signal });
-      return { records, library: await getGrossMarginLibrary() };
+      return { records, library: await getGrossMarginLibrary({ cachedAccountsOnly: true }) };
     }
     if (input.action === "updateMonitorPlayTarget") {
       const record = await updateMonitorPlayTarget(input.recordId, input.target);
-      return { record, library: await getGrossMarginLibrary() };
+      return { record, library: await getGrossMarginLibrary({ cachedAccountsOnly: true }) };
     }
     if (input.action === "updateMonitorPlayCurrent") {
       const record = await updateMonitorPlayCurrent(input.recordId, input.current);
-      return { record, library: await getGrossMarginLibrary() };
+      return { record, library: await getGrossMarginLibrary({ cachedAccountsOnly: true }) };
     }
     if (input.action === "updateMonitorMustFireCurrent") {
       const record = await updateGrossMarginMonitorRecord(input.recordId, current => {
@@ -171,7 +171,7 @@ export async function POST(request: Request) {
         }
         return { ...current, currentStats: { ...current.currentStats, mustFire: input.current }, updatedAt: new Date().toISOString() };
       }, input.revision);
-      return { record, library: await getGrossMarginLibrary() };
+      return { record, library: await getGrossMarginLibrary({ cachedAccountsOnly: true }) };
     }
     if (input.action === "updateMonitorProject") {
       const source = await getGrossMarginProjectSource();
@@ -190,18 +190,18 @@ export async function POST(request: Request) {
           updatedAt: new Date().toISOString()
         };
       }, input.revision);
-      return { record, library: await getGrossMarginLibrary() };
+      return { record, library: await getGrossMarginLibrary({ cachedAccountsOnly: true }) };
     }
     if (input.action === "deleteMonitorRecord") {
       const result = await deleteGrossMarginMonitorRecord(input.recordId);
-      return { ...result, library: await getGrossMarginLibrary() };
+      return { ...result, library: await getGrossMarginLibrary({ cachedAccountsOnly: true }) };
     }
     if (input.action === "saveReviewTemplate") {
       const template = await saveGrossMarginReviewTemplate(input);
-      return { template, library: await getGrossMarginLibrary() };
+      return { template, library: await getGrossMarginLibrary({ cachedAccountsOnly: true }) };
     }
     const table = await saveGrossMarginPriceTable(input);
-    return { table, library: await getGrossMarginLibrary() };
+    return { table, library: await getGrossMarginLibrary({ cachedAccountsOnly: true }) };
   }, {
     fallbackMessage: "保存毛利配置失败",
     formatError: formatGrossMarginError
@@ -327,26 +327,31 @@ function parseMaintenanceTemplate(template: string) {
     .filter(Boolean);
   const stats: Partial<Record<GrossMarginServiceKind, number>> = {};
   const lineRules: Array<{ service: GrossMarginServiceKind; patterns: RegExp[] }> = [
-    { service: "play", patterns: [/播放量(?:（[^）]+）)?\s*[：:]\s*([^\n]+)/i] },
-    { service: "like", patterns: [/点赞(?:（[^）]+）)?\s*[：:]\s*([^\n]+)/i] },
-    { service: "coin", patterns: [/投币\s*[：:]\s*([^\n]+)/i] },
-    { service: "favorite", patterns: [/收藏\s*[：:]\s*([^\n]+)/i] },
-    { service: "comment", patterns: [/评论(?:（[^）]+）)?\s*[：:]\s*([^\n]+)/i] },
-    { service: "share", patterns: [/分享\s*[：:]\s*([^\n]+)/i, /转发\s*[：:]\s*([^\n]+)/i] },
-    { service: "danmaku", patterns: [/弹幕\s*[：:]\s*([^\n]+)/i] },
-    { service: "blueLink", patterns: [/蓝链点击\s*[：:]\s*([^\n]+)/i] }
+    { service: "play", patterns: [/^播放量(?:\s*[（(][^）)]+[）)])?\s*[：:]\s*(.+)$/i] },
+    { service: "like", patterns: [/^点赞(?:\s*[（(][^）)]+[）)])?\s*[：:]\s*(.+)$/i] },
+    { service: "coin", patterns: [/^投币(?:\s*[（(][^）)]+[）)])?\s*[：:]\s*(.+)$/i] },
+    { service: "favorite", patterns: [/^收藏(?:\s*[（(][^）)]+[）)])?\s*[：:]\s*(.+)$/i] },
+    { service: "comment", patterns: [/^评论(?:\s*[（(][^）)]+[）)])?\s*[：:]\s*(.+)$/i] },
+    { service: "share", patterns: [/^分享(?:\s*[（(][^）)]+[）)])?\s*[：:]\s*(.+)$/i, /^转发(?:\s*[（(][^）)]+[）)])?\s*[：:]\s*(.+)$/i] },
+    { service: "danmaku", patterns: [/^弹幕(?:\s*[（(][^）)]+[）)])?\s*[：:]\s*(.+)$/i] },
+    { service: "blueLink", patterns: [/^蓝链点击(?:\s*[（(][^）)]+[）)])?\s*[：:]\s*(.+)$/i] }
   ];
 
   for (const rule of lineRules) {
     for (const pattern of rule.patterns) {
-      const match = normalized.match(pattern);
-      if (!match?.[1]) continue;
-      const raw = match[1].trim();
-      if (raw === "/") break;
-      const value = parseGrossMarginMetric(raw);
-      if (value === null) throw new Error(`模板中的${rule.service}数量无效，请检查数字和单位。`);
-      stats[rule.service] = Math.round(value);
-      break;
+      let matched = false;
+      for (const line of lines) {
+        const match = line.match(pattern);
+        if (!match?.[1]) continue;
+        matched = true;
+        const raw = match[1].trim();
+        if (raw === "/") break;
+        const value = parseGrossMarginMetric(raw);
+        if (value === null) throw new Error(`模板中的${rule.service}数量无效，请检查数字和单位。`);
+        stats[rule.service] = Math.round(value);
+        break;
+      }
+      if (matched) break;
     }
   }
 

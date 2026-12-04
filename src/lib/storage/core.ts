@@ -22,12 +22,12 @@ export function toLibraryRelativePath(target: string) {
 }
 
 export function resolveStoredLibraryPath(storedPath: string) {
-  if (path.isAbsolute(storedPath)) return path.normalize(storedPath);
-  const normalized = storedPath.split("/").join(path.sep);
-  const target = path.resolve(libraryRoot(), normalized);
+  const target = path.isAbsolute(storedPath)
+    ? path.normalize(storedPath)
+    : path.resolve(libraryRoot(), storedPath.split("/").join(path.sep));
   const relative = path.relative(libraryRoot(), target);
   if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
-    throw new Error(`素材库相对路径不合法：${storedPath}`);
+    throw new Error(`素材库路径不合法：${storedPath}`);
   }
   return target;
 }

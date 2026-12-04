@@ -5,6 +5,7 @@ import {
   SourceMaterial
 } from "./source-extraction";
 import { isSupportedVideoSourceLink, transcribeLinkSource, LinkTranscriptionResult } from "./transcription";
+import { isAbortError, throwIfAborted } from "./utils";
 
 type ResolveRewriteSourceMaterialOptions = {
   linkMode?: "all" | "video-only";
@@ -68,18 +69,6 @@ export async function resolveRewriteSourceMaterial(
     normalizedText: buildResolvedSourceText(materials, input),
     textMaterialCount: materials.filter((material) => (material.transcribedText || material.text).trim()).length
   };
-}
-
-function throwIfAborted(signal?: AbortSignal) {
-  if (!signal?.aborted) return;
-  const error = new Error("任务已停止");
-  error.name = "AbortError";
-  throw error;
-}
-
-function isAbortError(error: unknown, signal?: AbortSignal) {
-  if (signal?.aborted) return true;
-  return error instanceof Error && (error.name === "AbortError" || /任务已停止|aborted/i.test(error.message));
 }
 
 function buildResolvedSourceText(materials: SourceMaterial[], fallback: string) {

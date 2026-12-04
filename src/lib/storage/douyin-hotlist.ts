@@ -10,6 +10,7 @@ import {
 } from "../douyin-hotlist-surge";
 import type { Account, DouyinHotlistGroup, Platform, Video, VideoHotlistSurgeState, VideoHotlistTrend } from "../types";
 import { calculateHotlistBaseScore, HOTLIST_SCORE_VERSION } from "../douyin-hotlist-score";
+import { mapWithConcurrency } from "../concurrency";
 import { nowIso, safeSegment, shortHash } from "../utils";
 import { libraryRoot, normalizeStorageSegment } from "./core";
 import { readJsonFile, storageFs as fs, writeJsonFile } from "./fs";
@@ -38,12 +39,14 @@ type HotlistVideoCacheEntry = {
 
 const globalHotlistStorage = globalThis as typeof globalThis & {
   __styleWorkbenchHotlistVideoCache?: Map<string, HotlistVideoCacheEntry>;
+  __styleWorkbenchHotlistQueues?: Map<string, Promise<unknown>>;
 };
 
 const hotlistVideoCache = globalHotlistStorage.__styleWorkbenchHotlistVideoCache ?? new Map<string, HotlistVideoCacheEntry>();
 globalHotlistStorage.__styleWorkbenchHotlistVideoCache = hotlistVideoCache;
 
-const queues = new Map<string, Promise<unknown>>();
+const queues = globalHotlistStorage.__styleWorkbenchHotlistQueues ?? new Map<string, Promise<unknown>>();
+globalHotlistStorage.__styleWorkbenchHotlistQueues = queues;
 
 function hotlistPath() {
   return path.join(libraryRoot(), HOTLIST_DIR);
@@ -125,6 +128,10 @@ export async function removeDouyinHotlistAccountRefs(accountIds: string[]) {
       updatedAt: nowIso()
     };
     await writeJsonFile(watchlistPath(), versionStoredRecord(next));
+    for (const accountId of removed) {
+      const slug = accountId.replace(/^douyin-hotlist:/, "");
+      if (slug) hotlistVideoCache.delete(hotlistVideosPath(slug));
+    }
     return next;
   });
 }
@@ -270,10 +277,10 @@ export async function getDouyinHotlistAccountVideos(account: Account, options: {
 
   const files = await fs.readdir(videosPath);
   const videos = (
-    await Promise.all(
-      files
-        .filter((file) => file.endsWith(".json"))
-        .map((file) => readHotlistRecord<Video>(path.join(videosPath, file), "video"))
+    await mapWithConcurrency(
+      files.filter((file) => file.endsWith(".json")),
+      12,
+      (file) => readHotlistRecord<Video>(path.join(videosPath, file), "video")
     )
   ).filter(Boolean) as Video[];
 

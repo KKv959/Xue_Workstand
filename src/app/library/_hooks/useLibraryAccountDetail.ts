@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { cachedGetAccountDetail } from "@/lib/detail-cache";
+import { cachedGetAccountDetail, getCachedAccountDetail } from "@/lib/detail-cache";
 import type { AccountDetail, AccountListItem } from "@/lib/types";
 
 type ReloadOptions = {
@@ -14,13 +14,20 @@ type UseLibraryAccountDetailInput = {
 };
 
 export function useLibraryAccountDetail({ selectedAccountMeta }: UseLibraryAccountDetailInput) {
-  const [accountDetail, setAccountDetail] = useState<AccountDetail | null>(null);
-  const [accountDetailLoading, setAccountDetailLoading] = useState(false);
-  const [accountDetailError, setAccountDetailError] = useState("");
-
   const selectedAccountDetailId = selectedAccountMeta?.id || "";
   const selectedAccountDetailPlatform = selectedAccountMeta?.platform;
   const selectedAccountUpdatedAt = selectedAccountMeta?.updatedAt || "";
+  const initialCachedDetail = selectedAccountDetailId && selectedAccountDetailPlatform
+    ? getCachedAccountDetail({
+      platform: selectedAccountDetailPlatform,
+      accountId: selectedAccountDetailId,
+      includeStyle: true,
+      version: selectedAccountUpdatedAt
+    })
+    : null;
+  const [accountDetail, setAccountDetail] = useState<AccountDetail | null>(initialCachedDetail);
+  const [accountDetailLoading, setAccountDetailLoading] = useState(false);
+  const [accountDetailError, setAccountDetailError] = useState("");
   const requestSeqRef = useRef(0);
 
   const reloadSelectedAccountDetail = useCallback(async (options: ReloadOptions = {}) => {
@@ -50,6 +57,19 @@ export function useLibraryAccountDetail({ selectedAccountMeta }: UseLibraryAccou
     const requestSeq = ++requestSeqRef.current;
     if (!selectedAccountDetailId || !selectedAccountDetailPlatform) {
       setAccountDetail(null);
+      setAccountDetailError("");
+      setAccountDetailLoading(false);
+      return;
+    }
+
+    const cached = getCachedAccountDetail({
+      platform: selectedAccountDetailPlatform,
+      accountId: selectedAccountDetailId,
+      includeStyle: true,
+      version: selectedAccountUpdatedAt
+    });
+    if (cached) {
+      setAccountDetail(cached);
       setAccountDetailError("");
       setAccountDetailLoading(false);
       return;

@@ -13,6 +13,24 @@ export function nowIso() {
   return new Date().toISOString();
 }
 
+export function createAbortError(message = "任务已停止") {
+  const error = new Error(message);
+  error.name = "AbortError";
+  return error;
+}
+
+export function isAbortError(error: unknown, signal?: AbortSignal) {
+  if (signal?.aborted) return true;
+  if (!(error instanceof Error)) return false;
+  return error.name === "AbortError" || /AbortError|aborted|任务已停止/i.test(error.message);
+}
+
+export function throwIfAborted(signal?: AbortSignal, message = "任务已停止") {
+  if (signal?.aborted) {
+    throw createAbortError(message);
+  }
+}
+
 export function safeSegment(input: string, fallback = "untitled") {
   const cleaned = input
     .trim()

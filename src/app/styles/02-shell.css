@@ -1034,3 +1034,12 @@
     display: none;
   }
 }
+
+.brand-mark-shinigami,
+.mobile-top-mark-shinigami,
+.brand-copy-shinigami,
+.mobile-brand-copy-shinigami,
+.nav-section-code,
+.nav-soul-mark {
+  display: none;
+}

@@ -2,7 +2,7 @@
 /* eslint-disable @next/next/no-img-element -- Saved local image results. */
 import { useEffect, useRef, useState } from "react";
 import { Download, Copy, Check, RotateCcw, Pencil, ImagePlus, LoaderCircle, Trash2 } from "lucide-react";
-import { getImageGenerationRecord } from "@/lib/client";
+import { getCachedImageGenerationRecord, getImageGenerationRecord } from "@/lib/client";
 import { imagePromptLabel } from "@/lib/image-mentions";
 import { imageModelLabel } from "@/lib/image-profile-options";
 import type { JobListItem } from "@/lib/types";
@@ -36,7 +36,7 @@ function CopyPrompt({ prompt, fallback }: { prompt?: string; fallback: string })
 }
 function ResultGroup({ summary, record, task, onImagesAvailable, ...props }: ResultProps & { summary: ImageGenerationSummary; task?: JobListItem }) {
   const container = useRef<HTMLElement>(null);
-  const [detail, setDetail] = useState<ImageGenerationRecord | null>(null);
+  const [detail, setDetail] = useState<ImageGenerationRecord | null>(() => getCachedImageGenerationRecord(summary.id)?.record ?? null);
   const [error, setError] = useState("");
   const selected = record?.id === summary.id;
   const cached = detail?.updatedAt === summary.updatedAt;

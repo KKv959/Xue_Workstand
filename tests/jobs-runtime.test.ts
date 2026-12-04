@@ -9,6 +9,8 @@ import { applyJobListResponse, isActiveJob, isTerminalJob, selectJobList } from 
 import { resolveWriteBatchOutcome, writeVariantFailure } from "../src/lib/ai";
 import { startJobSchema } from "../src/lib/job-validation";
 import { parseStoredRecord, STORAGE_SCHEMA_VERSION } from "../src/lib/storage/schemas";
+import { withMutationLock } from "../src/lib/storage/mutation-lock";
+import { createAbortError, isAbortError, throwIfAborted } from "../src/lib/utils";
 import type { JobRecord } from "../src/lib/types";
 
 const require = createRequire(import.meta.url);
@@ -21,7 +23,10 @@ const record = (id: string, status: JobRecord["status"] = "running"): JobRecord 
 function load(file: string, mocks: Record<string, unknown>, extra = "") {
   const sandboxModule = { exports: {} as Record<string, any> }; // eslint-disable-line @typescript-eslint/no-explicit-any
   const context = { module: sandboxModule, exports: sandboxModule.exports, Buffer, process: { env: {} }, AbortController, setTimeout, clearTimeout, setInterval, clearInterval,
-    require: (name: string) => mocks[name] ?? (["path", "crypto"].includes(name) ? require(name) : {}), console };
+    require: (name: string) => {
+      if (name === "./utils") return { createAbortError, isAbortError, throwIfAborted, ...(mocks[name] as Record<string, unknown> | undefined) };
+      return mocks[name] ?? (["path", "crypto"].includes(name) ? require(name) : {});
+    }, console };
   vm.runInNewContext(ts.transpileModule(readFileSync(file, "utf8") + "\n" + extra, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true }
   }).outputText, context, { filename: file });
@@ -34,6 +39,7 @@ function localJobs(mocks: Record<string, unknown> = {}) {
   const jobs = load("src/lib/jobs.ts", {
     "./storage": { libraryRoot: () => "/virtual" },
     "./storage/core": { normalizeStorageSegment: (id: string) => id },
+    "./storage/mutation-lock": { withMutationLock },
     "./storage/schemas": { parseStoredRecord, STORAGE_SCHEMA_VERSION },
     "./storage/fs": { fileExists: async (p: string) => disk.has(p),
       readJsonFile: async (p: string) => disk.get(p) ?? null,

@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { streamResponseText, streamResponseTextWithFallback, completePreparedWriteCopy } from "../src/lib/ai";
-import { classifyModelFailure, ModelHttpError } from "../src/lib/model-runtime";
+import { classifyModelFailure, ModelHttpError, parseChatCompletionEventStream } from "../src/lib/model-runtime";
 
 test("中转站额度错误不覆盖最终中转站的渠道错误", () => {
   const transport = new ModelHttpError(503, JSON.stringify({ error: {
@@ -276,4 +276,14 @@ test("HTTP200流内错误明确失败，部分文本不冒充完整成功", asyn
     for (const key of Object.keys(process.env)) if (!(key in original)) delete process.env[key];
     Object.assign(process.env, original);
   }
+});
+
+test("非流式接口收到 CRLF 分隔的 SSE 响应时完整拼接所有片段", () => {
+  const crlfSse = [
+    `data: ${JSON.stringify({ choices: [{ delta: { content: "第一段" } }] })}`,
+    `data: ${JSON.stringify({ choices: [{ delta: { content: "第二段" } }] })}`,
+    `data: ${JSON.stringify({ choices: [{ delta: { content: "第三段" } }] })}`,
+    "data: [DONE]"
+  ].join("\r\n\r\n") + "\r\n\r\n";
+  assert.equal(parseChatCompletionEventStream(crlfSse), "第一段第二段第三段");
 });

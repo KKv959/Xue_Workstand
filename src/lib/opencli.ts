@@ -31,7 +31,7 @@ import {
   getVideoComparableKey,
   isLikelyDirectMediaUrl
 } from "./platform-links";
-import { nowIso, safeSegment, shortHash, toNumber } from "./utils";
+import { createAbortError, isAbortError, nowIso, safeSegment, shortHash, toNumber } from "./utils";
 import {
   containsPlatformUserMention,
   firstNumber,
@@ -1155,8 +1155,19 @@ async function getDouyinVideoDetailFromNetwork(
   return null;
 }
 
+function isDouyinShortShareUrl(url: string) {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const hostname = parsed.hostname.toLowerCase();
+    return hostname === "v.douyin.com" || hostname.endsWith(".v.douyin.com");
+  } catch {
+    return false;
+  }
+}
+
 async function resolveDouyinShareVideoUrl(url: string, options: VideoStatsTimingOptions = {}) {
-  if (!/v\.douyin\.com/i.test(url)) return "";
+  if (!isDouyinShortShareUrl(url)) return "";
   const controller = new AbortController();
   const abort = () => controller.abort();
   const timeout = setTimeout(() => controller.abort(), 4_000);
@@ -1260,16 +1271,6 @@ async function mapWithLocalConcurrency<T, R>(
       }
     })
   );
-}
-
-function isAbortError(error: unknown) {
-  return error instanceof Error && (error.name === "AbortError" || /aborted|任务已停止/i.test(error.message));
-}
-
-function createAbortError() {
-  const error = new Error("任务已停止");
-  error.name = "AbortError";
-  return error;
 }
 
 function formatErrorMessage(error: unknown) {

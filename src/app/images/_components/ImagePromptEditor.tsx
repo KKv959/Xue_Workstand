@@ -38,7 +38,10 @@ export default function ImagePromptEditor({ value, references, draggedImage, dis
   onPasteFiles: (files: File[]) => Promise<ImageFile[] | undefined>; onError: (error: unknown) => void;
   value: string; references: ImageFile[]; disabled: boolean; onChange: (value: string) => void; onLocate: (id: string) => void; onReference: (image: ImageFile) => boolean;
 }) {
-  const latest = useRef({ references, draggedImage, onChange, onLocate, onReference, onPasteFiles, onError }); latest.current = { references, draggedImage, onChange, onLocate, onReference, onPasteFiles, onError };
+  const latest = useRef({ references, draggedImage, onChange, onLocate, onReference, onPasteFiles, onError });
+  useLayoutEffect(() => {
+    latest.current = { references, draggedImage, onChange, onLocate, onReference, onPasteFiles, onError };
+  }, [references, draggedImage, onChange, onLocate, onReference, onPasteFiles, onError]);
   const [suggestion, setSuggestion] = useState<SuggestionProps<Choice> | null>(null);
   const [highlight, setHighlight] = useState(0);
   const menuState = useRef<{ props: SuggestionProps<Choice> | null; index: number }>({ props: null, index: 0 });
