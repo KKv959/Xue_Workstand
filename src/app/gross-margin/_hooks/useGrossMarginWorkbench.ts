@@ -11,7 +11,8 @@ import {
   resolveGrossMarginVideoAccount,
   saveGrossMarginMonitorRecord,
   saveGrossMarginPriceTable,
-  saveGrossMarginReviewTemplate
+  saveGrossMarginReviewTemplate,
+  seedGrossMarginLibrary
 } from "@/lib/client";
 import {
   GROSS_MARGIN_SERVICE_CONFIGS,
@@ -56,9 +57,10 @@ type VideoAccountLookupState = {
 
 const pricePanelServiceConfigs = GROSS_MARGIN_SERVICE_CONFIGS.filter((config) => config.service !== "douPlus" && config.service !== "mustFire");
 
-export function useGrossMarginWorkbench() {
+export function useGrossMarginWorkbench(initialLibrary?: GrossMarginLibrary | null) {
   const { notify } = useFeedback();
-  const cachedLibrary = getCachedGrossMarginLibrary();
+  seedGrossMarginLibrary(initialLibrary);
+  const cachedLibrary = getCachedGrossMarginLibrary() ?? initialLibrary ?? null;
   const initialTable = cachedLibrary?.tables.find((item) => item.platform === "douyin") || cachedLibrary?.tables[0] || null;
   const [library, setLibrary] = useState<GrossMarginLibrary | null>(cachedLibrary);
   const libraryRef = useRef(library);

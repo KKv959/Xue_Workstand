@@ -1,26 +1,31 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { getAiModelSettings, saveAiModelSettings } from "@/lib/client";
+import { getAiModelSettings, getCachedAiModelSettings, saveAiModelSettings, seedAiModelSettings } from "@/lib/client";
 import { AI_POLICIES, type AiPolicyId, type AiPolicyOverrides, type AiPolicyValue, type AiSettingsView } from "@/lib/ai-policy-catalog";
 
-export function useAiSettings() {
-  const [saved, setSaved] = useState<AiSettingsView | null>(null);
-  const [overrides, setOverrides] = useState<AiPolicyOverrides>({});
-  const [loading, setLoading] = useState(true);
+export function useAiSettings(initialSettings?: AiSettingsView | null) {
+  seedAiModelSettings(initialSettings);
+  const initial = getCachedAiModelSettings() ?? initialSettings ?? null;
+  const [saved, setSaved] = useState<AiSettingsView | null>(initial);
+  const [overrides, setOverrides] = useState<AiPolicyOverrides>(() => initial?.overrides ?? {});
+  const [loading, setLoading] = useState(!initial);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [itemErrors, setItemErrors] = useState<Partial<Record<AiPolicyId, string>>>({});
   const [message, setMessage] = useState("");
   const dirtyIds = AI_POLICIES.filter(p => !("retired" in p && p.retired) && JSON.stringify(overrides[p.id]) !== JSON.stringify(saved?.overrides[p.id])).map(p => p.id);
   const dirty = dirtyIds.length > 0;
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
     setLoading(true); setError(""); setItemErrors({});
-    try { const data = await getAiModelSettings(); setSaved(data); setOverrides(data.overrides); setMessage(""); }
+    try { const data = await getAiModelSettings({ force }); setSaved(data); setOverrides(data.overrides); setMessage(""); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "读取配置失败"); }
     finally { setLoading(false); }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => {
+    if (saved) return;
+    void load();
+  }, [load, saved]);
   function change(ids: AiPolicyId[], patch: Partial<AiPolicyValue> | null) {
     if (!saved) return;
     setMessage(""); setItemErrors(current => { const next = { ...current }; ids.forEach(id => delete next[id]); return next; });

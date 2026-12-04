@@ -139,7 +139,7 @@ function response(markdown: string) {
 }
 
 test("连续筛选合并最新 URL，清空时保留无关参数", () => {
-  const source = ts.createSourceFile("monitor.tsx", readFileSync("src/app/gross-margin/monitor/page.tsx", "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const source = ts.createSourceFile("monitor.tsx", readFileSync("src/app/gross-margin/monitor/GrossMarginMonitorClient.tsx", "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const functions: string[] = [];
   const collect = (node: ts.Node) => {
     if (ts.isFunctionDeclaration(node) && ["updateFilters", "setOptionalQueryParam"].includes(node.name?.text || "")) functions.push(node.getText(source));
@@ -160,7 +160,7 @@ test("连续筛选合并最新 URL，清空时保留无关参数", () => {
 });
 
 test("日历筛选忽略 URL 中不存在的日期，保留合法闰日", () => {
-  const source = ts.createSourceFile("monitor.tsx", readFileSync("src/app/gross-margin/monitor/page.tsx", "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const source = ts.createSourceFile("monitor.tsx", readFileSync("src/app/gross-margin/monitor/GrossMarginMonitorClient.tsx", "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const node = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "parseDateFilter")!;
   const parse = vm.runInNewContext(ts.transpileModule(`${node.getText(source)}\nparseDateFilter`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, { parseDate });
   for (const value of [null, "", "2026-02-29", "2026-13-01", "2026-10-00", "wrong"]) assert.equal(parse(value), "");

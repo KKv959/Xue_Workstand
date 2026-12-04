@@ -6,21 +6,12 @@ import { Suspense, type DragEvent, useCallback, useEffect, useMemo, useRef, useS
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   BookOpenText,
-  ArrowUpRight,
-  CheckCircle2,
   ChevronDown,
-  CircleStop,
   Copy,
-  Eye,
-  FileText,
   FileUp,
-  Globe2,
-  History,
   MessageSquarePlus,
   MoreHorizontal,
-  Paperclip,
   PenLine,
-  Plus,
   Save,
   Send,
   Sparkles,
@@ -28,13 +19,11 @@ import {
 } from "lucide-react";
 import { splitWriterSourceItems } from "./_lib/source-items";
 import { FeishuResultModal } from "./_components/FeishuResultModal";
-import { WriterPreference } from "./_components/WriterPreference";
-import { WriterPromptField } from "./_components/WriterPromptField";
-import { WriterDialogModal } from "./_components/WriterDialogModal";
 import { WriterHistoryPanel } from "./_components/WriterHistoryPanel";
 import { WriterActionMenu } from "./_components/WriterActionMenu";
-import { WriterReferencePicker } from "./_components/WriterReferencePicker";
+import { WriterResearchModal } from "./_components/WriterResearchModal";
 import { WriterStyleModal } from "./_components/WriterStyleModal";
+import { WriterTaskPane } from "./_components/WriterTaskPane";
 import { useWriterHistory, useWriterHistoryActions } from "./_hooks/useWriterHistory";
 import { useWriterSessionSave } from "./_hooks/useWriterSessionSave";
 import { buildWriterDraftHref } from "@/lib/draft-links";
@@ -44,8 +33,10 @@ import { useWriterReferenceDetails } from "./_hooks/useWriterReferenceDetails";
 import { EmptyState } from "@/components/EmptyState";
 import { useFeedback } from "@/components/FeedbackProvider";
 import { useLibrary } from "@/components/LibraryProvider";
+import { PageHeader } from "@/components/PageHeader";
 import { useRemoteStatus } from "@/components/RemoteStatusProvider";
 import { useScopedTasks } from "@/components/TaskProvider";
+import { WorkbenchListSkeleton } from "@/components/WorkbenchSkeleton";
 import { isTaskProgressMessage } from "@/lib/feedback-messages";
 import {
   getWriterHistoryDraft,
@@ -64,7 +55,7 @@ import {
   restoreWriterSourceInput,
   splitWriterSourceInput
 } from "@/lib/source-extraction";
-import { appendWriterSourceFiles, WRITER_SOURCE_FILE_ACCEPT } from "@/lib/source-file-import";
+import { appendWriterSourceFiles } from "@/lib/source-file-import";
 import { formatLongDraftForDisplay, LONG_DRAFT_DISPLAY_THRESHOLD } from "@/lib/writer-display";
 import type {
   AccountListItem,
@@ -567,20 +558,7 @@ function WriterPageContent() {
   if (!loading && !historyLoading && !library?.accounts.length && !historyDrafts.length && !searchParams.get("draftId")) {
     return (
       <div className="page writer-page">
-        <header className="page-header">
-          <div className="page-title-group">
-            <span className="page-title-eyebrow">创作台</span>
-            <div className="page-title-row">
-              <span className="page-title-mark" aria-hidden="true">
-                <PenLine size={20} strokeWidth={2.1} />
-              </span>
-              <div className="page-title-copy">
-                <h1>对话写作</h1>
-                <p className="subtle">需要至少一个账号风格作为引用。</p>
-              </div>
-            </div>
-          </div>
-        </header>
+        <PageHeader title="对话写作" subtitle="需要至少一个账号风格作为引用。" />
         <EmptyState title="还没有可参考的风格" body="先采集一个账号并生成风格卡，再来这里生成文案。" action={{ href: "/library", label: "去采集账号" }} />
       </div>
     );
@@ -596,191 +574,54 @@ function WriterPageContent() {
       <section className="writer-workbench">
         <section className="panel writer-main">
           <div className="writer-content-grid">
-            <div className="writer-task" id="writer-task-panel">
-              <div className="section-title-row writer-setup-toolbar">
-                <h2>写作设定</h2>
-                <div className="writer-session-tools" role="group" aria-label="稿件管理">
-                  <button className="btn ghost writer-history-modal-trigger" disabled={navigationBusy || sourceImporting} onClick={() => setHistoryOpen(true)} type="button" aria-haspopup="dialog">
-                    <History aria-hidden="true" size={16} />历史
-                  </button>
-                  <button className="btn" disabled={navigationBusy || sourceImporting} onClick={handleStartNewTask} type="button">
-                    <Plus aria-hidden="true" size={16} />新建
-                  </button>
-                </div>
-              </div>
-
-              <div className="writer-refbar">
-                <div className="writer-reference-control">
-                  <span>参考风格</span>
-                  <WriterReferencePicker
-                    accounts={library?.accounts || EMPTY_ACCOUNTS}
-                    disabled={loading}
-                    onChange={setStyleRefs}
-                    references={selectedStyleRefs}
-                  />
-                </div>
-
-                  <button
-                    aria-label={styleCards.length > 1 ? `查看${activeTitle}` : `查看${activeTitle || "当前参考"}风格卡`}
-                    className="btn ghost icon-only writer-style-trigger"
-                    aria-busy={activeStyleLoading}
-                    disabled={!styleCards.length}
-                    onClick={() => setStyleOpen(true)}
-                    title="查看风格卡"
-                    type="button"
-                  >
-                    <Eye aria-hidden="true" size={16} />
-                  </button>
-              </div>
-              {activeStyleError ? <p className="error" role="alert">风格卡读取失败，请点击眼睛查看详情。</p> : null}
-
-              <WriterPromptField prompt={prompt} onChange={setPrompt} />
-
-              <section className="writer-source-section">
-                <div id="writer-source-content" className="writer-source-content">
-                  <div className="writer-field writer-source-field">
-                    <div className="writer-source-label-row">
-                      <label htmlFor="writer-source-text">素材与原文</label>
-                      <button
-                        aria-busy={sourceImporting}
-                        className="btn small ghost writer-source-file-button"
-                        disabled={sourceImporting}
-                        onClick={() => sourceFileInputRef.current?.click()}
-                        title="支持 TXT、Markdown、CSV、JSON、HTML、字幕、DOCX 和 PDF"
-                        type="button"
-                      >
-                        <Paperclip aria-hidden="true" size={14} />
-                        {sourceImporting ? "导入中" : "添加文件"}
-                      </button>
-                      <input
-                        accept={WRITER_SOURCE_FILE_ACCEPT}
-                        aria-label="选择素材文件"
-                        className="writer-source-file-input"
-                        disabled={sourceImporting}
-                        multiple
-                        onChange={(event) => void handleSourceFiles(Array.from(event.target.files || []))}
-                        ref={sourceFileInputRef}
-                        type="file"
-                      />
-                    </div>
-                    <div
-                      className={`writer-source-dropzone ${sourceDragActive ? "drag-active" : ""}`}
-                      onDragEnter={handleSourceDragEnter}
-                      onDragLeave={handleSourceDragLeave}
-                      onDragOver={(event) => {
-                        event.preventDefault();
-                        event.dataTransfer.dropEffect = "copy";
-                      }}
-                      onDrop={handleSourceDrop}
-                    >
-                      <textarea
-                        aria-label="素材、原文、视频链接或支持文档"
-                        autoComplete="off"
-                        className="writer-textarea source"
-                        id="writer-source-text"
-                        name="sourceText"
-                        placeholder="粘贴原文或视频、文档链接，也可拖入文件。多条素材换行即可。"
-                        value={sourceEditorText}
-                        onChange={(event) => {
-                          const text = event.target.value;
-                          setSourceText((current) => {
-                            const files = splitWriterSourceItems(current).filter((item) => item.kind === "file");
-                            return [text, ...files.map((file) => file.raw)].filter(Boolean).join("\n\n");
-                          });
-                        }}
-                      />
-                      {sourceDragActive ? (
-                        <div className="writer-source-drop-overlay" aria-hidden="true">
-                          <Paperclip size={20} />
-                          <strong>松开即可导入</strong>
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-                  {sourceFiles.length ? (
-                    <div className="writer-attachments" aria-label="参考附件" aria-live="polite">
-                      {sourceFiles.map((file, index) => (
-                        <div className="source-detect-row" key={`${index}:${file.title}`}>
-                          <FileText size={14} aria-hidden="true" />
-                          <span>{file.title}</span>
-                          <small>{file.content.length.toLocaleString()} 字</small>
-                          <button
-                            className="btn small ghost icon-only"
-                            type="button"
-                            aria-label={`移除附件 ${file.title}`}
-                            disabled={Boolean(busy) || sourceImporting}
-                            onClick={() => setSourceText((current) => {
-                              const target = splitWriterSourceItems(current).filter((item) => item.kind === "file")[index];
-                              return target ? current.slice(0, target.start) + current.slice(target.end) : current;
-                            })}
-                          >
-                            <X size={14} aria-hidden="true" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  ) : null}
-                  {sourceText.trim() ? (
-                    <div className="source-detect-row" aria-live="polite">
-                      {sourceFileCount ? <span className="status-pill done">{sourceFileCount} 个本地文件</span> : null}
-                      {separatedSourceInput.supportDocumentCount ? <span className="status-pill done">{separatedSourceInput.supportDocumentCount} 份支持文档</span> : null}
-                      {sourceExtraction.pendingLinkCount ? <span className="status-pill pending">{sourceExtraction.pendingLinkCount} 个视频链接待转写</span> : null}
-                      {sourceExtraction.reusedTextLinkCount ? <span className="status-pill done">{sourceExtraction.reusedTextLinkCount} 个链接复用已有文案</span> : null}
-                      {nonFileTextMaterialCount ? <span className="status-pill">{nonFileTextMaterialCount} 条文案</span> : null}
-                      {sourceExtraction.onlyLinkCount ? <span className="status-pill pending">{sourceExtraction.onlyLinkCount} 条仅链接</span> : null}
-                    </div>
-                  ) : null}
-
-                </div>
-              </section>
-              {lastDraftId ? (
-                <section className="writer-preference-section" key={lastDraftId} aria-label="长期写作偏好">
-                  <WriterPreference draftId={lastDraftId} disabled={Boolean(busy) || lastDraftBase?.targetType === "project"} onSaved={refresh} />
-                </section>
-              ) : null}
-
-              <div className="writer-actionbar">
-                {sessionDraftHydrated && hasTaskInput ? <span className="writer-autosave-status" role="status" title="输入已暂存"><CheckCircle2 aria-hidden="true" size={13} /><span className="sr-only">输入已暂存</span></span> : null}
-                <div className="writer-action-controls">
-                  <button
-                    aria-label={useWebResearch ? "关闭联网补充资料" : "开启联网补充资料"}
-                    aria-pressed={useWebResearch}
-                    className={`btn icon-toggle writer-web-toggle ${useWebResearch ? "active" : ""}`}
-                    disabled={!webResearchAvailable}
-                    onClick={() => setUseWebResearch((enabled) => !enabled)}
-                    title={webResearchCapability
-                      ? webResearchCapability.available
-                        ? `联网补充资料${webResearchCapability.model ? ` · ${webResearchCapability.model}` : ""}`
-                        : webResearchCapability.reason
-                      : "正在检查联网能力"}
-                    type="button"
-                  >
-                    <Globe2 aria-hidden="true" size={16} />
-                    {useWebResearch ? "已联网" : webResearchAvailable ? "联网" : "联网不可用"}
-                  </button>
-                  <button
-                    className="btn primary writer-generate-button"
-                    disabled={!canGenerate}
-                    onClick={() => void handleGenerate()}
-                    title={canGenerate
-                      ? selectedStyleRefs.length > 1 ? `并发生成 ${selectedStyleRefs.length} 篇独立文案` : "生成文案"
-                      : "先填写素材或写作要求"}
-                    type="button"
-                  >
-                    <span>{busy === "generate"
-                      ? "生成中"
-                      : selectedStyleRefs.length > 1 ? `生成 ${selectedStyleRefs.length} 篇` : lastContent ? "重新生成" : "生成文案"}</span>
-                    <span className="writer-submit-arrow" aria-hidden="true"><ArrowUpRight size={17} /></span>
-                  </button>
-                  {canStopGenerate ? (
-                    <button className="btn ghost" onClick={() => void handleStopGenerate()} type="button">
-                      <CircleStop aria-hidden="true" size={16} />
-                      停止
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-            </div>
+            <WriterTaskPane
+              accounts={library?.accounts || EMPTY_ACCOUNTS}
+              loading={loading}
+              busy={busy}
+              navigationBusy={navigationBusy}
+              sourceImporting={sourceImporting}
+              selectedStyleRefs={selectedStyleRefs}
+              onChangeStyleRefs={setStyleRefs}
+              styleCardsCount={styleCards.length}
+              activeTitle={activeTitle}
+              activeStyleLoading={activeStyleLoading}
+              activeStyleError={activeStyleError}
+              onOpenStyle={() => setStyleOpen(true)}
+              onOpenHistory={() => setHistoryOpen(true)}
+              onStartNewTask={() => void handleStartNewTask()}
+              prompt={prompt}
+              onChangePrompt={setPrompt}
+              sourceText={sourceText}
+              sourceEditorText={sourceEditorText}
+              setSourceText={setSourceText}
+              sourceFiles={sourceFiles}
+              sourceFileCount={sourceFileCount}
+              nonFileTextMaterialCount={nonFileTextMaterialCount}
+              supportDocumentCount={separatedSourceInput.supportDocumentCount}
+              pendingLinkCount={sourceExtraction.pendingLinkCount}
+              reusedTextLinkCount={sourceExtraction.reusedTextLinkCount}
+              onlyLinkCount={sourceExtraction.onlyLinkCount}
+              sourceDragActive={sourceDragActive}
+              sourceFileInputRef={sourceFileInputRef}
+              onSourceFiles={(files) => void handleSourceFiles(files)}
+              onSourceDragEnter={handleSourceDragEnter}
+              onSourceDragLeave={handleSourceDragLeave}
+              onSourceDrop={handleSourceDrop}
+              lastDraftId={lastDraftId}
+              lastDraftTargetType={lastDraftBase?.targetType}
+              onRefreshLibrary={refresh}
+              sessionDraftHydrated={sessionDraftHydrated}
+              hasTaskInput={hasTaskInput}
+              useWebResearch={useWebResearch}
+              onToggleWebResearch={() => setUseWebResearch((enabled) => !enabled)}
+              webResearchAvailable={webResearchAvailable}
+              webResearchCapability={webResearchCapability}
+              canGenerate={canGenerate}
+              canStopGenerate={canStopGenerate}
+              hasLastContent={Boolean(lastContent)}
+              onGenerate={() => void handleGenerate()}
+              onStopGenerate={() => void handleStopGenerate()}
+            />
 
             <div className="writer-result" id="writer-result">
               <div className="section-title-row writer-document-toolbar">
@@ -994,13 +835,7 @@ function WriterPageContent() {
       </section>
 
       {researchOpen && displayResearch ? (
-        <WriterDialogModal labelledBy="writer-reference-dialog-title" onClose={() => setResearchOpen(false)} panelClassName="writer-reference-dialog">
-          <div className="modal-header">
-            <div><h2 id="writer-reference-dialog-title">本稿参考资料</h2><p className="subtle">生成当前稿件时使用的写法、原文与资料</p></div>
-            <button className="btn ghost icon-only" aria-label="关闭参考资料" onClick={() => setResearchOpen(false)} type="button"><X aria-hidden="true" size={18} /></button>
-          </div>
-          <ResearchReferenceBody text={displayResearch} />
-        </WriterDialogModal>
+        <WriterResearchModal text={displayResearch} onClose={() => setResearchOpen(false)} />
       ) : null}
 
       {styleOpen ? (
@@ -1011,21 +846,6 @@ function WriterPageContent() {
         <FeishuResultModal result={feishuResult} onClose={() => setFeishuResult(null)} />
       ) : null}
     </div>
-  );
-}
-
-function ResearchReferenceBody({ id, text }: { id?: string; text: string }) {
-  const parts = text.split(/(https?:\/\/[^\s<>"'）)]+)/g);
-  return (
-    <pre className="style-reference-body" id={id}>
-      {parts.map((part, index) =>
-        /^https?:\/\//i.test(part) ? (
-          <a href={part} key={`${part}-${index}`} rel="noreferrer" target="_blank">
-            {part}
-          </a>
-        ) : part
-      )}
-    </pre>
   );
 }
 
@@ -1043,25 +863,8 @@ function createWriterReferenceParams(references: WriteStyleReferenceInput[], mod
 function WriterFallback() {
   return (
     <div className="page writer-page">
-      <header className="page-header">
-        <div className="page-title-group">
-          <span className="page-title-eyebrow">创作台</span>
-          <div className="page-title-row">
-            <span className="page-title-mark" aria-hidden="true">
-              <PenLine size={20} strokeWidth={2.1} />
-            </span>
-            <div className="page-title-copy">
-              <h1>对话写作</h1>
-              <p className="subtle">正在读取写作台引用和历史记录。</p>
-            </div>
-          </div>
-        </div>
-      </header>
-      <section className="panel">
-        <div className="panel-inner">
-          <p className="subtle">正在准备写作台…</p>
-        </div>
-      </section>
+      <PageHeader title="对话写作" subtitle="正在读取写作台引用和历史记录。" />
+      <WorkbenchListSkeleton rows={4} label="正在准备写作台…" />
     </div>
   );
 }

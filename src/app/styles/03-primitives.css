@@ -204,3 +204,160 @@
   background: color-mix(in oklch, var(--accent-tint) 88%, white);
   box-shadow: var(--shadow-soft);
 }
+
+.page-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+/* Shared workbench tabs */
+.workbench-tabs {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.workbench-tabs-segmented {
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-md);
+  background: var(--panel-soft);
+}
+
+.workbench-tabs-segmented .workbench-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: calc(var(--radius-md) - 2px);
+  color: var(--muted-strong);
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-meta);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color var(--motion-fast) var(--ease-apple),
+    background-color var(--motion-fast) var(--ease-apple),
+    border-color var(--motion-fast) var(--ease-apple);
+}
+
+.workbench-tabs-segmented .workbench-tab-btn:hover:not(:disabled) {
+  color: var(--text-strong);
+}
+
+.workbench-tabs-segmented .workbench-tab-btn.is-active {
+  border-color: var(--line);
+  color: var(--text-strong);
+  background: var(--panel-raised);
+  box-shadow: var(--shadow-sm);
+  font-weight: var(--font-weight-semibold);
+}
+
+.workbench-tabs-underline {
+  gap: 16px;
+}
+
+.workbench-tabs-underline .workbench-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 2px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-meta);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--motion-fast) var(--ease-apple), border-color var(--motion-fast) var(--ease-apple);
+}
+
+.workbench-tabs-underline .workbench-tab-btn:hover:not(:disabled) {
+  color: var(--text-strong);
+}
+
+.workbench-tabs-underline .workbench-tab-btn.is-active {
+  border-bottom-color: var(--accent);
+  color: var(--accent-strong);
+  font-weight: var(--font-weight-semibold);
+}
+
+.workbench-tab-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.workbench-tab-badge {
+  color: var(--muted);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Shared workbench skeletons */
+.workbench-skeleton-list {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.workbench-skeleton-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.9fr) minmax(60px, 0.35fr);
+  align-items: center;
+  gap: var(--space-3);
+  padding: 14px 16px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+}
+
+.workbench-skeleton-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: var(--space-3);
+}
+
+.workbench-skeleton-card {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius-xl);
+  background: var(--panel);
+}
+
+.workbench-skeleton-bar {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--panel-muted);
+}
+
+.workbench-skeleton-bar.wide { width: 88%; }
+.workbench-skeleton-bar.medium { width: 62%; }
+.workbench-skeleton-bar.short { width: 34%; height: 10px; }
+
+.workbench-skeleton-bar::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, color-mix(in oklch, var(--panel-raised) 80%, transparent) 50%, transparent 100%);
+  content: "";
+  animation: workbench-sheen 1.25s var(--ease-apple) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workbench-skeleton-bar::after {
+    animation: none;
+  }
+}

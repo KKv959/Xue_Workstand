@@ -1,3 +1,4 @@
+import { createKeyedCache, createSingletonCache } from "./client-cache";
 import { loadCachedTranscript, invalidateTranscriptCache, type TranscriptIdentity } from "./transcript-cache";
 import type { ImageFile, ImageGenerationConfig, ImageGenerationList, ImageGenerationRecord } from "./image-generation-types";
 import type { WriterPromptAssistResult } from "./writer-prompt-assist";
@@ -8,16 +9,20 @@ export function polishWriterPrompt(prompt: string, signal: AbortSignal) {
   });
 }
 
-let aiSettingsRequest: Promise<import("./ai-policy-catalog").AiSettingsView> | null = null;
-export function getAiModelSettings() {
-  if (!aiSettingsRequest) aiSettingsRequest = requestJson<import("./ai-policy-catalog").AiSettingsView>("/api/ai-settings")
-    .finally(() => { aiSettingsRequest = null; });
-  return aiSettingsRequest;
+const aiSettingsCache = createSingletonCache<import("./ai-policy-catalog").AiSettingsView>({ ttlMs: 60_000 });
+export function getCachedAiModelSettings() {
+  return aiSettingsCache.peek();
+}
+export function seedAiModelSettings(view: import("./ai-policy-catalog").AiSettingsView | null | undefined) {
+  aiSettingsCache.seed(view);
+}
+export function getAiModelSettings(options: { force?: boolean } = {}) {
+  return aiSettingsCache.load(() => requestJson<import("./ai-policy-catalog").AiSettingsView>("/api/ai-settings"), options);
 }
 export function saveAiModelSettings(value: import("./ai-policy-catalog").AiSettings) {
   return requestJson<import("./ai-policy-catalog").AiSettingsView>("/api/ai-settings", {
     method: "PUT", body: JSON.stringify(value)
-  });
+  }).then((saved) => aiSettingsCache.set(saved));
 }
 import {
   AccountDraftInput,
@@ -75,20 +80,12 @@ let grossMarginLibraryRequest: Promise<GrossMarginLibrary> | null = null;
 let grossMarginLibraryRequestFresh = false;
 let grossMarginLibraryCacheRevision = 0;
 let grossMarginLibraryCacheExpiresAt = 0;
-let grossMarginProjectSourceCache: { value: import("./types").GrossMarginProjectSource; expiresAt: number } | null = null;
-let grossMarginProjectSourceRequest: Promise<import("./types").GrossMarginProjectSource> | null = null;
-let grossMarginProjectSourceRevision = 0;
+const grossMarginProjectSourceCache = createSingletonCache<import("./types").GrossMarginProjectSource>({ ttlMs: 60_000 });
 const DEFAULT_DOUYIN_HOTLIST_WINDOW_DAYS = 3;
 const DEFAULT_DOUYIN_HOTLIST_WINDOW = "3d";
-const douyinHotlistCache = new Map<string, { snapshot: DouyinHotlistResponse; expiresAt: number }>();
-const douyinHotlistRequests = new Map<string, { force: boolean; promise: Promise<DouyinHotlistResponse> }>();
-let douyinHotlistCacheRevision = 0;
-let douyinHotlistRefreshLogsCache: { value: DouyinHotlistRefreshLogResponse; expiresAt: number } | null = null;
-let douyinHotlistRefreshLogsRequest: Promise<DouyinHotlistRefreshLogResponse> | null = null;
-let douyinHotlistRefreshLogsRevision = 0;
-let trendRadarNativeStatusCache: { value: import("./trendradar-native-types").TrendRadarNativeStatus; expiresAt: number } | null = null;
-let trendRadarNativeStatusRequest: Promise<import("./trendradar-native-types").TrendRadarNativeStatus> | null = null;
-let trendRadarNativeStatusRevision = 0;
+const douyinHotlistCache = createKeyedCache<DouyinHotlistResponse>({ ttlMs: 60_000 });
+const douyinHotlistRefreshLogsCache = createSingletonCache<DouyinHotlistRefreshLogResponse>({ ttlMs: 30_000 });
+const trendRadarNativeStatusCache = createSingletonCache<import("./trendradar-native-types").TrendRadarNativeStatus>({ ttlMs: 60_000 });
 
 type DraftSaveInput = Omit<AccountDraftInput, "assets"> | Omit<ProjectDraftInput, "assets">;
 
@@ -441,16 +438,18 @@ function getDouyinHotlistWindowKey(input: { windowDays?: number; window?: string
 }
 
 function rememberDouyinHotlist(snapshot: DouyinHotlistResponse) {
-  douyinHotlistCache.set(snapshot.summary.windowKey || getDouyinHotlistWindowKey({ windowDays: snapshot.summary.windowDays }), { snapshot, expiresAt: Date.now() + 60_000 });
+  douyinHotlistCache.set(snapshot.summary.windowKey || getDouyinHotlistWindowKey({ windowDays: snapshot.summary.windowDays }), snapshot);
+}
+
+export function seedDouyinHotlist(snapshot: DouyinHotlistResponse | null | undefined) {
+  if (!snapshot) return;
+  const key = snapshot.summary.windowKey || getDouyinHotlistWindowKey({ windowDays: snapshot.summary.windowDays });
+  douyinHotlistCache.seed(key, snapshot);
 }
 
 function resetDouyinHotlistCache(snapshot?: DouyinHotlistResponse) {
-  douyinHotlistCacheRevision += 1;
-  douyinHotlistCache.clear();
-  douyinHotlistRequests.clear();
-  douyinHotlistRefreshLogsRevision += 1;
-  douyinHotlistRefreshLogsCache = null;
-  douyinHotlistRefreshLogsRequest = null;
+  douyinHotlistCache.invalidate();
+  douyinHotlistRefreshLogsCache.invalidate();
   if (snapshot) rememberDouyinHotlist(snapshot);
 }
 
@@ -535,13 +534,17 @@ export function getCachedGrossMarginLibrary() {
   return null;
 }
 
+export function seedGrossMarginLibrary(library: GrossMarginLibrary | null | undefined) {
+  if (!library) return;
+  if (getCachedGrossMarginLibrary()) return;
+  rememberGrossMarginLibrary(library, false);
+}
+
 export function invalidateGrossMarginLibraryCache() {
   grossMarginLibraryCacheRevision += 1;
   grossMarginLibraryCache = null;
   grossMarginLibraryRequest = null;
-  grossMarginProjectSourceRevision += 1;
-  grossMarginProjectSourceCache = null;
-  grossMarginProjectSourceRequest = null;
+  grossMarginProjectSourceCache.invalidate();
 }
 
 export function refreshGrossMarginLibraryCache() {
@@ -551,30 +554,18 @@ export function refreshGrossMarginLibraryCache() {
 }
 
 export function getCachedGrossMarginProjectSource() {
-  if (grossMarginProjectSourceCache && Date.now() < grossMarginProjectSourceCache.expiresAt) {
-    return grossMarginProjectSourceCache.value;
-  }
-  grossMarginProjectSourceCache = null;
-  return null;
+  return grossMarginProjectSourceCache.peek();
+}
+
+export function seedGrossMarginProjectSource(source: import("./types").GrossMarginProjectSource | null | undefined) {
+  grossMarginProjectSourceCache.seed(source);
 }
 
 export function getGrossMarginProjectSource(signal?: AbortSignal) {
-  const cached = getCachedGrossMarginProjectSource();
-  if (cached) return Promise.resolve(cached);
-  if (grossMarginProjectSourceRequest && !signal) return grossMarginProjectSourceRequest;
-  const revision = grossMarginProjectSourceRevision;
-  const request = requestJson<import("./types").GrossMarginProjectSource>("/api/gross-margin?projectOrders=1", { signal, cache: "no-store" })
-    .then((result) => {
-      if (revision === grossMarginProjectSourceRevision) {
-        grossMarginProjectSourceCache = { value: result, expiresAt: Date.now() + 60_000 };
-      }
-      return result;
-    })
-    .finally(() => {
-      if (grossMarginProjectSourceRequest === request) grossMarginProjectSourceRequest = null;
-    });
-  if (!signal) grossMarginProjectSourceRequest = request;
-  return request;
+  return grossMarginProjectSourceCache.load(
+    () => requestJson<import("./types").GrossMarginProjectSource>("/api/gross-margin?projectOrders=1", { signal, cache: "no-store" }),
+    { signal }
+  );
 }
 
 export function saveGrossMarginPriceTable(input: { platform: GrossMarginPriceTable["platform"]; items: GrossMarginPriceTableSaveItem[] }) {
@@ -817,61 +808,26 @@ export function collectAccount(input: {
 
 export function getDouyinHotlist(input: { force?: boolean; windowDays?: number; window?: string } = {}) {
   const windowKey = getDouyinHotlistWindowKey(input);
-  const inFlight = douyinHotlistRequests.get(windowKey);
-  if (input.force && inFlight?.force) return inFlight.promise;
   if (input.force) resetDouyinHotlistCache();
-  const cached = getCachedDouyinHotlist(input);
-  if (cached) return Promise.resolve(cached);
-
-  const pending = douyinHotlistRequests.get(windowKey);
-  if (pending) return pending.promise;
-
   const params = new URLSearchParams();
   params.set("window", windowKey);
   if (input.force) params.set("force", "1");
-  const cacheRevision = douyinHotlistCacheRevision;
-  const request = requestJson<DouyinHotlistResponse>(`/api/douyin-hotlist?${params.toString()}`)
-    .then((result) => {
-      if (cacheRevision === douyinHotlistCacheRevision) rememberDouyinHotlist(result);
-      return result;
-    })
-    .finally(() => {
-      if (douyinHotlistRequests.get(windowKey)?.promise === request) {
-        douyinHotlistRequests.delete(windowKey);
-      }
-    });
-  douyinHotlistRequests.set(windowKey, { force: Boolean(input.force), promise: request });
-  return request;
+  return douyinHotlistCache.load(
+    windowKey,
+    () => requestJson<DouyinHotlistResponse>(`/api/douyin-hotlist?${params.toString()}`),
+    { force: input.force }
+  );
 }
 
 export function getCachedDouyinHotlist(input: { windowDays?: number; window?: string } = {}) {
-  const key = getDouyinHotlistWindowKey(input);
-  const cached = douyinHotlistCache.get(key);
-  if (cached && Date.now() < cached.expiresAt) return cached.snapshot;
-  douyinHotlistCache.delete(key);
-  return null;
+  return douyinHotlistCache.peek(getDouyinHotlistWindowKey(input));
 }
 
 export function getDouyinHotlistRefreshLogs(options: { signal?: AbortSignal; force?: boolean } = {}) {
-  if (!options.force && douyinHotlistRefreshLogsCache && Date.now() < douyinHotlistRefreshLogsCache.expiresAt) {
-    return Promise.resolve(douyinHotlistRefreshLogsCache.value);
-  }
-  if (!options.force && douyinHotlistRefreshLogsRequest && !options.signal) {
-    return douyinHotlistRefreshLogsRequest;
-  }
-  const revision = douyinHotlistRefreshLogsRevision;
-  const request = requestJson<DouyinHotlistRefreshLogResponse>("/api/douyin-hotlist/refresh-logs", {
-    signal: options.signal
-  }).then((result) => {
-    if (revision === douyinHotlistRefreshLogsRevision) {
-      douyinHotlistRefreshLogsCache = { value: result, expiresAt: Date.now() + 30_000 };
-    }
-    return result;
-  }).finally(() => {
-    if (douyinHotlistRefreshLogsRequest === request) douyinHotlistRefreshLogsRequest = null;
-  });
-  if (!options.signal) douyinHotlistRefreshLogsRequest = request;
-  return request;
+  return douyinHotlistRefreshLogsCache.load(
+    () => requestJson<DouyinHotlistRefreshLogResponse>("/api/douyin-hotlist/refresh-logs", { signal: options.signal }),
+    options
+  );
 }
 
 export function deleteDouyinHotlistGroup(input: { groupId: string; revision: number; window?: string }) {
@@ -932,9 +888,7 @@ export function getNewsNowStatus(signal?: AbortSignal) {
 }
 
 export function invalidateHotspotRadarCache() {
-  trendRadarNativeStatusRevision += 1;
-  trendRadarNativeStatusCache = null;
-  trendRadarNativeStatusRequest = null;
+  trendRadarNativeStatusCache.invalidate();
 }
 
 export function deleteAccounts(accountIds: string[]) {
@@ -1663,31 +1617,29 @@ export function updateWriterPreference(input: { action: "remember"; draftId: str
   return requestJson<{ preferenceId: string; reference: import("./types").WriteStyleReferenceInput; action: "remember" | "undo" }>("/api/write/preference", { method: "POST", body: JSON.stringify(input) });
 }
 
-let imageRecordsCache: ImageGenerationList | null = null;
-let imageRecordsRequest: Promise<ImageGenerationList> | null = null;
-let imageRecordsRevision = 0;
-let imageConfigCache: ImageGenerationConfig | null = null;
-let imageConfigRequest: Promise<ImageGenerationConfig> | null = null;
+const imageRecordsCache = createSingletonCache<ImageGenerationList>();
+const imageConfigCache = createSingletonCache<ImageGenerationConfig>();
 const imageListRequests = new Map<string, Promise<ImageGenerationList>>();
-const imageDetailCache = new Map<string, { record: ImageGenerationRecord; references: ImageFile[] }>();
-const imageDetailRequests = new Map<string, Promise<{ record: ImageGenerationRecord; references: ImageFile[] }>>();
-const IMAGE_DETAIL_CACHE_MAX = 60;
+const imageDetailCache = createKeyedCache<{ record: ImageGenerationRecord; references: ImageFile[] }>({ maxEntries: 60 });
 export function getCachedImageRecords() {
-  return imageRecordsCache;
+  return imageRecordsCache.peek();
+}
+export function seedImageRecords(list: ImageGenerationList | null | undefined) {
+  imageRecordsCache.seed(list);
 }
 export function getCachedImageGenerationConfig() {
-  return imageConfigCache;
+  return imageConfigCache.peek();
+}
+export function seedImageGenerationConfig(config: ImageGenerationConfig | null | undefined) {
+  imageConfigCache.seed(config);
 }
 export function getCachedImageGenerationRecord(id: string) {
-  return imageDetailCache.get(id) ?? null;
+  return imageDetailCache.peek(id);
 }
 export function invalidateImageRecordsCache() {
-  imageRecordsCache = null;
-  imageRecordsRequest = null;
-  imageRecordsRevision += 1;
+  imageRecordsCache.invalidate();
   imageListRequests.clear();
-  imageDetailCache.clear();
-  imageDetailRequests.clear();
+  imageDetailCache.invalidate();
 }
 export function getImageRecords(offset = 0, canvasId?: string, limit = 40) {
   if (canvasId || offset || limit !== 40) {
@@ -1700,56 +1652,13 @@ export function getImageRecords(offset = 0, canvasId?: string, limit = 40) {
     imageListRequests.set(url, request);
     return request;
   }
-  if (imageRecordsCache) return Promise.resolve(imageRecordsCache);
-  if (imageRecordsRequest) return imageRecordsRequest;
-  const revision = imageRecordsRevision;
-  const request = requestJson<ImageGenerationList>("/api/images").then((result) => {
-    if (revision === imageRecordsRevision) imageRecordsCache = result;
-    return result;
-  }).finally(() => { if (imageRecordsRequest === request) imageRecordsRequest = null; });
-  imageRecordsRequest = request;
-  return request;
+  return imageRecordsCache.load(() => requestJson<ImageGenerationList>("/api/images"));
 }
 export function getImageGenerationConfig() {
-  if (imageConfigCache) return Promise.resolve(imageConfigCache);
-  if (imageConfigRequest) return imageConfigRequest;
-  const request = requestJson<ImageGenerationConfig>("/api/images/config")
-    .then((result) => {
-      imageConfigCache = result;
-      return result;
-    })
-    .finally(() => {
-      if (imageConfigRequest === request) imageConfigRequest = null;
-    });
-  imageConfigRequest = request;
-  return request;
+  return imageConfigCache.load(() => requestJson<ImageGenerationConfig>("/api/images/config"));
 }
 export function getImageGenerationRecord(id: string) {
-  const cached = imageDetailCache.get(id);
-  if (cached) {
-    imageDetailCache.delete(id);
-    imageDetailCache.set(id, cached);
-    return Promise.resolve(cached);
-  }
-  const pending = imageDetailRequests.get(id);
-  if (pending) return pending;
-  const revision = imageRecordsRevision;
-  const request = requestJson<{ record: ImageGenerationRecord; references: ImageFile[] }>(`/api/images/${encodeURIComponent(id)}`)
-    .then((result) => {
-      if (revision === imageRecordsRevision) {
-        imageDetailCache.delete(id);
-        imageDetailCache.set(id, result);
-        while (imageDetailCache.size > IMAGE_DETAIL_CACHE_MAX) {
-          const oldest = imageDetailCache.keys().next().value;
-          if (oldest === undefined) break;
-          imageDetailCache.delete(oldest);
-        }
-      }
-      return result;
-    })
-    .finally(() => { if (imageDetailRequests.get(id) === request) imageDetailRequests.delete(id); });
-  imageDetailRequests.set(id, request);
-  return request;
+  return imageDetailCache.load(id, () => requestJson<{ record: ImageGenerationRecord; references: ImageFile[] }>(`/api/images/${encodeURIComponent(id)}`));
 }
 export async function uploadImageReferences(files: File[]) {
   const form = new FormData();
@@ -1769,30 +1678,16 @@ export async function deleteImageGenerationRecords(input: { action: "delete"; id
 }
 
 export function getCachedTrendRadarNativeStatus() {
-  if (trendRadarNativeStatusCache && Date.now() < trendRadarNativeStatusCache.expiresAt) {
-    return trendRadarNativeStatusCache.value;
-  }
-  trendRadarNativeStatusCache = null;
-  return null;
+  return trendRadarNativeStatusCache.peek();
+}
+
+export function seedTrendRadarNativeStatus(status: import("./trendradar-native-types").TrendRadarNativeStatus | null | undefined) {
+  trendRadarNativeStatusCache.seed(status);
 }
 
 export function getTrendRadarNativeStatus(signal?: AbortSignal, options: { force?: boolean } = {}) {
-  if (!options.force) {
-    const cached = getCachedTrendRadarNativeStatus();
-    if (cached) return Promise.resolve(cached);
-    if (trendRadarNativeStatusRequest && !signal) return trendRadarNativeStatusRequest;
-  }
-  const revision = trendRadarNativeStatusRevision;
-  const request = requestJson<import("./trendradar-native-types").TrendRadarNativeStatus>("/api/hotspots/native", { signal, cache: "no-store" })
-    .then((result) => {
-      if (revision === trendRadarNativeStatusRevision) {
-        trendRadarNativeStatusCache = { value: result, expiresAt: Date.now() + 60_000 };
-      }
-      return result;
-    })
-    .finally(() => {
-      if (trendRadarNativeStatusRequest === request) trendRadarNativeStatusRequest = null;
-    });
-  if (!signal && !options.force) trendRadarNativeStatusRequest = request;
-  return request;
+  return trendRadarNativeStatusCache.load(
+    () => requestJson<import("./trendradar-native-types").TrendRadarNativeStatus>("/api/hotspots/native", { signal, cache: "no-store" }),
+    { signal, force: options.force }
+  );
 }

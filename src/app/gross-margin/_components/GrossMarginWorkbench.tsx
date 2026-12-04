@@ -2,6 +2,7 @@
 
 import dynamic from "next/dynamic";
 import type { AppMode } from "@/lib/app-mode";
+import type { GrossMarginLibrary } from "@/lib/types";
 import { GrossMarginBulkMonitorModal } from "./GrossMarginBulkMonitorModal";
 import { GrossMarginImportModal } from "./GrossMarginImportModal";
 import { GrossMarginMaintenancePane } from "./GrossMarginMaintenancePane";
@@ -16,8 +17,14 @@ const GrossMarginTemplateModal = dynamic(
   { ssr: false }
 );
 
-export function GrossMarginWorkbench({ appMode }: { appMode: AppMode }) {
-  const controller = useGrossMarginWorkbench();
+export function GrossMarginWorkbench({
+  appMode,
+  initialLibrary
+}: {
+  appMode: AppMode;
+  initialLibrary?: GrossMarginLibrary | null;
+}) {
+  const controller = useGrossMarginWorkbench(initialLibrary);
 
   return (
     <div className="page gross-margin-page gross-margin-workbench-page">

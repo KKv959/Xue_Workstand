@@ -5,27 +5,31 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useScopedTasks } from "@/components/TaskProvider";
 import { useFeedback } from "@/components/FeedbackProvider";
-import { deleteImageGenerationRecords, restoreLibraryTrashOperation, getCachedImageGenerationConfig, getImageGenerationConfig, getImageGenerationRecord, getCachedImageRecords, getImageRecords, invalidateImageRecordsCache, uploadImageReferences } from "@/lib/client";
-import { imageGenerationInputSchema, type ImageFile, type ImageGenerationConfig, type ImageGenerationInput, type ImageGenerationRecord, type ImageGenerationSummary } from "@/lib/image-generation-types";
+import { deleteImageGenerationRecords, restoreLibraryTrashOperation, getCachedImageGenerationConfig, getImageGenerationConfig, getImageGenerationRecord, getCachedImageRecords, getImageRecords, invalidateImageRecordsCache, seedImageGenerationConfig, seedImageRecords, uploadImageReferences } from "@/lib/client";
+import { imageGenerationInputSchema, type ImageFile, type ImageGenerationConfig, type ImageGenerationInput, type ImageGenerationList, type ImageGenerationRecord, type ImageGenerationSummary } from "@/lib/image-generation-types";
 import { imageMentionToken, imageMentionPattern, resolveImageMentions, appendImageMention, removeImageMention } from "@/lib/image-mentions";
 
 function emptyForm(profileId?: string): ImageGenerationInput {
   return { profileId: profileId && profileId !== "default" ? profileId : undefined, prompt: "", size: "auto", quality: "auto", count: 1, referenceIds: [] };
 }
-export function useImageWorkbench() {
+export function useImageWorkbench(initial: { initialConfig?: ImageGenerationConfig | null; initialRecords?: ImageGenerationList | null } = {}) {
+  seedImageGenerationConfig(initial.initialConfig);
+  seedImageRecords(initial.initialRecords);
   const router = useRouter();
   const search = useSearchParams();
   const id = search.get("recordId") || "";
   const { jobs, startTask, cancelTask } = useScopedTasks({ kinds: ["image-generation"] });
   const { confirmDiscardUnsaved } = useFeedback();
-  const [config, setConfig] = useState<ImageGenerationConfig | null>(() => getCachedImageGenerationConfig());
-  const [form, setForm] = useState<ImageGenerationInput>(() => emptyForm(getCachedImageGenerationConfig()?.defaultProfileId));
-  const [baseline, setBaseline] = useState(() => JSON.stringify(emptyForm(getCachedImageGenerationConfig()?.defaultProfileId)));
+  const initialConfig = getCachedImageGenerationConfig() ?? initial.initialConfig ?? null;
+  const initialRecordsList = getCachedImageRecords() ?? initial.initialRecords ?? null;
+  const [config, setConfig] = useState<ImageGenerationConfig | null>(initialConfig);
+  const [form, setForm] = useState<ImageGenerationInput>(() => emptyForm(initialConfig?.defaultProfileId));
+  const [baseline, setBaseline] = useState(() => JSON.stringify(emptyForm(initialConfig?.defaultProfileId)));
   const [references, setReferences] = useState<ImageFile[]>([]);
   const [recordReferences, setRecordReferences] = useState<ImageFile[]>([]);
-  const [records, setRecords] = useState<ImageGenerationSummary[]>(() => getCachedImageRecords()?.records || []);
+  const [records, setRecords] = useState<ImageGenerationSummary[]>(() => initialRecordsList?.records || []);
   const [boardRecords, setBoardRecords] = useState<ImageGenerationSummary[]>([]);
-  const [total, setTotal] = useState(() => getCachedImageRecords()?.total || 0);
+  const [total, setTotal] = useState(() => initialRecordsList?.total || 0);
   const [boardTotal, setBoardTotal] = useState(0);
   const [canvasId, setCanvasId] = useState("");
   const [record, setRecord] = useState<ImageGenerationRecord | null>(null);
@@ -35,7 +39,7 @@ export function useImageWorkbench() {
   const deleteLock = useRef(false);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [loading, setLoading] = useState(() => !getCachedImageRecords());
+  const [loading, setLoading] = useState(!initialRecordsList);
   const [boardLoading, setBoardLoading] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [moreLoading, setMoreLoading] = useState(false);
