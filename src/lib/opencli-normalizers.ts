@@ -55,6 +55,63 @@ export function isRelatedVideoRelevant(title: string, query: string) {
   return matched.some((term) => Array.from(term).length >= 4);
 }
 
+/** 评估搜索结果视频标题与检索词的相关性：核心词直命中 > 核心词语义干命中 > 纯泛词不放行。 */
+export function scoreRelatedVideoRelevance(title: string, query: string, allQueries: string[] = [query]) {
+  const normalizedTitle = normalizeSearchComparableText(title);
+  if (!normalizedTitle) return 0;
+  const primaryTerms = extractRelatedSearchTerms(query);
+  const combinedTerms = uniqueStrings([...primaryTerms, ...allQueries.flatMap(extractRelatedSearchTerms)]);
+  if (!combinedTerms.length) return 1;
+
+  const primarySet = new Set(primaryTerms.map(normalizeSearchComparableText));
+  const coreTerms = combinedTerms.filter((term) => !GENERIC_RELATED_MODIFIERS.has(term.toLowerCase()));
+  const modifierTerms = combinedTerms.filter((term) => GENERIC_RELATED_MODIFIERS.has(term.toLowerCase()));
+
+  if (!coreTerms.length) {
+    const matchedModifiers = modifierTerms.filter((term) => normalizedTitle.includes(normalizeSearchComparableText(term)));
+    return matchedModifiers.length >= Math.min(2, modifierTerms.length) ? matchedModifiers.length * 2 : 0;
+  }
+
+  let score = 0;
+  for (const term of coreTerms) {
+    const comparable = normalizeSearchComparableText(term);
+    if (!comparable) continue;
+    if (normalizedTitle.includes(comparable)) {
+      score += primarySet.has(comparable) ? 12 : 10;
+      continue;
+    }
+    const stems = extractDistinctiveCjkStems(term);
+    const stemHits = stems.filter((stem) => normalizedTitle.includes(stem));
+    if (stemHits.length) {
+      score += Math.min(6, stemHits.length * 3);
+    }
+  }
+  if (score <= 0) return 0;
+
+  for (const term of modifierTerms) {
+    const comparable = normalizeSearchComparableText(term);
+    if (comparable && normalizedTitle.includes(comparable)) score += 1;
+  }
+  return score;
+}
+
+/** 过滤搜索页混入的推荐流无关视频，并把核心词直命中的视频排在前面。 */
+export function filterRelevantRelatedVideos<T extends { title: string }>(
+  videos: T[],
+  query: string,
+  allQueries: string[] = [query]
+) {
+  return videos
+    .map((video, index) => ({
+      video,
+      index,
+      relevance: scoreRelatedVideoRelevance(video.title, query, allQueries)
+    }))
+    .filter((row) => row.relevance > 0)
+    .sort((left, right) => Number(right.relevance >= 10) - Number(left.relevance >= 10) || left.index - right.index)
+    .map((row) => row.video);
+}
+
 export function isExcludedRelatedVideo(videoId: string, excludedVideoIds: string[] | undefined) {
   const key = videoId.trim().toLowerCase();
   if (!key) return false;
@@ -107,6 +164,20 @@ function normalizeSearchComparableText(value: string) {
     .toLowerCase();
 }
 
+function extractDistinctiveCjkStems(term: string) {
+  const cleaned = term.replace(/[^\u4e00-\u9fa5]+/g, "");
+  const chars = Array.from(cleaned);
+  if (chars.length < 4) return [];
+  const stems: string[] = [];
+  for (let i = 0; i <= chars.length - 2; i += 1) {
+    const gram = chars.slice(i, i + 2).join("");
+    if (!GENERIC_RELATED_MODIFIERS.has(gram) && !GENERIC_CJK_STEMS.has(gram)) {
+      stems.push(gram);
+    }
+  }
+  return uniqueStrings(stems);
+}
+
 const RELATED_SEARCH_TERM_STOP_WORDS = new Set([
   "视频",
   "评论",
@@ -117,5 +188,27 @@ const RELATED_SEARCH_TERM_STOP_WORDS = new Set([
   "话题",
   "生成",
   "douyin",
-  "抖音"
+  "抖音",
+  "bilibili",
+  "b站"
+]);
+
+const GENERIC_RELATED_MODIFIERS = new Set([
+  "手游", "游戏", "网游", "新游", "职业", "实机", "上手", "体验", "测评", "评测",
+  "攻略", "教程", "指南", "推荐", "盘点", "解析", "对比", "前瞻", "二测", "首测",
+  "内测", "公测", "测试", "玩法", "剧情", "漫剧", "短剧", "动漫", "动画", "办公",
+  "工作流", "工具", "效率", "插件", "软件", "日常", "分享", "合集", "怀旧", "国服",
+  "联机", "多人", "双人", "单人", "开放世界", "上线", "预告", "宣传", "宣传片",
+  "代言", "策划", "线下", "实测", "演示", "开箱", "试玩", "入门", "小白", "新手",
+  "ai", "agent", "skill"
+]);
+
+const GENERIC_CJK_STEMS = new Set([
+  "纵横", "世界", "时代", "官方", "全网", "最新", "怎么", "什么", "真的", "一个",
+  "没有", "我们", "自己", "可以", "已经", "开始", "这个", "那个", "还是", "就是",
+  "直接", "完全", "居然", "其实", "终于", "一下", "起来", "出来", "进去", "之后",
+  "以前", "现在", "今天", "昨天", "明天", "第一", "第二", "自动", "一键", "免费",
+  "怎么选", "值不值", "好用", "好玩", "传说", "故事", "英雄", "王者", "荣耀",
+  "手机", "电脑", "系统", "模式", "版本", "角色", "技能", "装备", "画面", "特效",
+  "成了", "他的", "她的", "我的", "你的", "永恒", "守护"
 ]);

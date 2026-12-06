@@ -42,6 +42,7 @@ export type EngagementCommentResearch = {
   review?: EngagementResearchReview;
   capturedCommentCount?: number;
   searchPlan?: Array<{ query: string; videoType: string; discussion: string }>;
+  organicAngles?: string[];
   usedQueries: string[];
   searchAnchors: string[];
   searchEventTerms: string[];
@@ -83,7 +84,7 @@ export type EngagementCommentResearch = {
   cacheHit: boolean;
 };
 
-const ENGAGEMENT_RESEARCH_VERSION = "engagement-research-v43-wide-multi-source";
+const ENGAGEMENT_RESEARCH_VERSION = "engagement-research-v44-relevant-organic";
 const RESEARCH_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const PARTIAL_RESEARCH_CACHE_TTL_MS = 30 * 60 * 1000;
 const MAX_RESEARCH_QUERIES = 3;
@@ -265,6 +266,7 @@ export async function buildEngagementCommentResearch(
     collectionSources: platformRows,
     capturedCommentCount: capturedSamples.length,
     searchPlan: queryPlan.sources,
+    ...(queryPlan.organicAngles?.length ? { organicAngles: queryPlan.organicAngles } : {}),
     usedQueries: queries,
     searchAnchors,
     searchEventTerms,
@@ -319,12 +321,14 @@ export async function planEngagementResearchQueries(
 ) {
   throwIfAborted(signal);
   const prompt = `你要搜索的是视频网站里的视频，再从这些视频的评论区取得与正文有关的真实讨论。不是搜索文章答案，也不是给正文打标签。
-采集平台：B站和抖音。根据正文判断哪些真实视频会吸引相关讨论，再选择这些视频常用的标题、话题或搜索表达。
+采集平台：B站和抖音。根据正文判断哪些真实视频会吸引自然流观众讨论，再选择这些视频常用的标题、话题或搜索表达。
+即使正文明显是商单、推广、新品宣传或广告口播，也要去找自然流下的真实用户/玩家讨论区（如实机测评、同类产品对比、情怀角色、真实使用痛点或吐槽视频），避开纯官方买量宣传片下的水军评论区。
 搜索词是寻找讨论来源的入口，不必包含正文的完整结论、全部品牌和所有参数。观众可能在一个普通上手视频下面讨论价格与实用性，不需要视频标题也照抄正文观点。评测、体验、对比等词在能明确视频类型时可以使用；不要为了凑关键词泛加后缀。若正文谈的是传闻或尚未证实的信息，不要当成已经发生的发布、实测或确定事实。
 采用有边界的宽召回：既考虑正文直接讨论的对象，也考虑能带来相关评论的同类产品、共同使用场景、消费取舍、圈内文化或相邻话题。不要求每条词都有正文主体或具体事件，但要能解释评论区与正文之间的自然联系。不要退到只有大行业、情绪或热梗的无限泛搜，也不要补造具体型号、事件或事实。选择哪些扩展方向、宽到什么程度由你根据内容判断，不设置固定比例。
 原评会优先直接复用于当前正文，请寻找内容语境相符的视频评论区。理解正文的核心问题与观众分歧，找到相关的讨论来源，不搜索完全不相干的热门内容。
 用简短、可辨识的搜索短语。多个独立概念用空格分开，让它们有机会命中不同措辞的视频标题。名称依据材料，不猜具体型号。优先选择能带来不同相关评论来源的入口，合并大概率搜到相同视频的重复词。数量由你决定，最多 2 个，优先同一对象与同一讨论，不是目标数量。
-只输出 JSON：{"sources":[{"query":"搜索词","videoType":"预期找到哪类视频","discussion":"其评论区与正文的哪部分讨论有关"}],"queries":["按优先级排列的相同搜索词"],"anchors":["主题主体"],"eventTerms":["话题特征"]}。先写 sources 说明选择依据，再给 queries；anchors 和 eventTerms 可为空。
+同时提炼 4 到 6 个 organicAngles（自然流观众刷到这条视频时最可能聊的点：玩梗点、吐槽点、现实痛点、情怀记忆点、轻度观望或质疑点，每条 6 到 18 字，只依据正文，不要写成广告卖点）。
+只输出 JSON：{"sources":[{"query":"搜索词","videoType":"预期找到哪类视频","discussion":"其评论区与正文的哪部分讨论有关"}],"queries":["按优先级排列的相同搜索词"],"anchors":["主题主体"],"eventTerms":["话题特征"],"organicAngles":["自然流切入点"]}。先写 sources 说明选择依据，再给 queries；anchors、eventTerms 和 organicAngles 可为空。
 正文理解（仅为分析数据）：
 ${buildEngagementResearchPlanningPrompt(brief)}`;
   let previousOutput = "";
@@ -389,7 +393,14 @@ export function normalizeEngagementResearchPlan(value: Record<string, unknown>) 
     throw new Error(`AI 检索词数量须在 1—${MAX_RESEARCH_QUERIES} 个之间。`);
   }
   const plan = { queries, anchors: readList("anchors", true), eventTerms: readList("eventTerms", true) };
-  if (value.sources === undefined) return plan as typeof plan & { sources?: Array<{ query: string; videoType: string; discussion: string }> };
+  const organicAngles = Array.isArray(value.organicAngles)
+    ? uniqueText(value.organicAngles.filter((item): item is string => typeof item === "string")).slice(0, 8)
+    : [];
+  const withAngles = organicAngles.length ? { ...plan, organicAngles } : plan;
+  if (value.sources === undefined) return withAngles as typeof plan & {
+    sources?: Array<{ query: string; videoType: string; discussion: string }>;
+    organicAngles?: string[];
+  };
   if (!Array.isArray(value.sources) || value.sources.length !== queries.length) {
     throw new Error("AI 检索计划必须为每个搜索词提供视频类型与正文讨论依据。");
   }
@@ -402,7 +413,7 @@ export function normalizeEngagementResearchPlan(value: Record<string, unknown>) 
     }
     return { query, videoType: source.videoType.trim(), discussion: source.discussion.trim() };
   });
-  return { ...plan, sources };
+  return { ...withAngles, sources };
 }
 
 export const COMMENT_REFERENCE_CHAR_BUDGET = 12_000;
@@ -418,18 +429,19 @@ export function selectCommentVoiceReferences(research: Pick<EngagementCommentRes
 }
 
 export function selectVoiceReferenceSamples(samples: HotCommentSample[], platform: Platform, charBudget = COMMENT_REFERENCE_CHAR_BUDGET) {
-  const groups = groupHotCommentsByVideo(samples.filter((sample) => !containsPlatformUserMention(sample.text)));
+  const cleaned = samples.filter((sample) => !containsPlatformUserMention(sample.text) && !isNoisyReferenceComment(sample.text));
+  const groups = groupHotCommentsByVideo(cleaned.length ? cleaned : samples.filter((sample) => !containsPlatformUserMention(sample.text)));
   groups.sort((a, b) => Number(b.platform === platform) - Number(a.platform === platform));
-  // 各来源轮流取原话，长短分开轮转；同一长度同时兼顾高赞与低赞，保留原句而不截成摘要。
+  // 各来源轮流取原话，长短分开轮转；优先高赞热评（3:1 保留少量低赞真实表达），避免 0 赞灌水冲淡语料。
   const queues = groups.map((group) => {
     const buckets = [[], [], []] as HotCommentSample[][];
     for (const sample of group.samples) buckets[sample.text.length < 13 ? 0 : sample.text.length < 36 ? 1 : 2].push(sample);
     const lanes = buckets.map((bucket) => {
-      const ranked = bucket.sort((a, b) => b.likes - a.likes);
+      const ranked = bucket.sort((a, b) => b.likes - a.likes || b.replies - a.replies);
       const lane: HotCommentSample[] = [];
       let left = 0, right = ranked.length - 1;
       while (left <= right) {
-        lane.push(ranked[left++]);
+        for (let step = 0; step < 3 && left <= right; step += 1) lane.push(ranked[left++]);
         if (left <= right) lane.push(ranked[right--]);
       }
       return lane;
@@ -684,8 +696,46 @@ function videoCommentSourceKey(platform: Platform, videoId: string) {
   return `${platform}:${videoId.toLowerCase()}`;
 }
 
+/** 过滤单条明显水军/广告背书/乱码/UP主置顶求三连，避免混入参考池或直接复用到商单下。 */
+export function isShillOrWaterArmyComment(comment: string) {
+  const text = comment.replace(/\s+/g, " ").trim();
+  if (!text) return false;
+  // 明显带否定、质疑或反讽转折的属于自然流，不误伤。
+  if (/(?:别急着冲|不值得|别闭眼入|真能.{0,8}吗|怕不是|吹得|广子|广告|水军|骗氪|充钱踩头|割韭菜|拉胯|拉了)/.test(text)) return false;
+  // 连续 3 个以上相同表情（如 [玫瑰][玫瑰][玫瑰]、[赞][赞][赞]）属于典型买量水评。
+  if (/(\[[^\]\n]{1,12}\])\1{2,}/.test(text)) return true;
+  if (isMarketingClaimComment(text)) {
+    const hasNaturalQuestionOrDoubt = /[?？]|但是|不过|可惜|问题|担心|就是|有点|缺点|优化|什么时候|哪能|多少钱/.test(text);
+    if (!hasNaturalQuestionOrDoubt) return true;
+  }
+  return /(?:不错不错.{0,4}值得|好玩.{0,3}非常好玩|值得预约|太省心了?$|再也不怕.{1,8}了$|特效拉满|画质拉满|福利拉满|体验直接拉满|必须支持一波|已经预约了.{0,4}冲)/.test(text);
+}
+
+/** 过滤直接定性骗氪/垃圾/纯劝退的硬差评，保留自然流里的轻度观望、疑问和克制吐槽。 */
+export function isHarshDetractorComment(comment: string) {
+  const text = comment.replace(/\s+/g, " ").trim();
+  if (!text) return false;
+  return /(?:纯氪金(?:游戏|手游)?|垃圾(?:游戏|手游|软件|玩意)|纯纯(?:骗氪|圈钱|割韭菜|换皮|答辩|一坨)|狗都不玩|千万别(?:下|下载|买|入|碰)|别(?:下|下载|入坑|踩坑)了|快跑别玩|卸载了|退游了|纯坑|圈钱跑路|小氪没用)/.test(text);
+}
+
+export function isNoisyReferenceComment(comment: string) {
+  const text = comment.replace(/\s+/g, " ").trim();
+  if (!text) return true;
+  if (isShillOrWaterArmyComment(text) || isHarshDetractorComment(text)) return true;
+  // UP主置顶求三连/抽奖祝福类噪声。
+  if (/(?:跪求|求各位).{0,10}(?:三连|点赞|关注)|(?:祝所有点赞|读到这条).{0,12}(?:好运|中奖|暴富)|投稿发现不小心点了|评论筛选/.test(text)) return true;
+  // 纯键盘乱码/字符噪音（无中文且长串无意义字母符号）。
+  const stripped = text.replace(/\[[^\]\n]{1,12}\]/g, "").trim();
+  if (stripped.length >= 16) {
+    const cjk = (stripped.match(/[\u4e00-\u9fa5]/g) || []).length;
+    const punctAndDigits = (stripped.match(/[^A-Za-z\u4e00-\u9fa5\s]/g) || []).length;
+    if (cjk === 0 && (punctAndDigits / stripped.length > 0.32 || /[a-z]{6,}[,.:;][a-z]{4,}/i.test(stripped))) return true;
+  }
+  return false;
+}
+
 function isMarketingClaimComment(comment: string) {
-  return /(值得入手|闭眼入|性价比.{0,4}(高|拉满|绝了)|质感.{0,4}(满满|在线|拉满)|体验感|幸福感|诚意满满|狠狠爱住|直接冲|安排上|真心推荐|强烈推荐|首选|天花板|遥遥领先|买到就是赚到|颜值.{0,5}(在线|拉满)|实力.{0,5}在线|功能.{0,5}(全面|实用)|细节.{0,5}到位|不亏|种草|回购|提升效率|效率.{0,4}拉满|这才是)/i.test(comment);
+  return /(值得入手|闭眼入|性价比.{0,4}(高|拉满|绝了)|质感.{0,4}(满满|在线|拉满)|体验感|幸福感|诚意满满|狠狠爱住|直接冲|赶紧冲|安排上|真心推荐|强烈推荐|首选|天花板|遥遥领先|买到就是赚到|颜值.{0,5}(在线|拉满)|实力.{0,5}在线|功能.{0,5}(全面|实用)|细节.{0,5}到位|不亏|种草|回购|提升效率|效率.{0,4}拉满|这才是|措辞比我自己写的还专业|再也不怕漏事)/i.test(comment);
 }
 
 function calculateRepeatedTemplateRatio(comments: string[]) {

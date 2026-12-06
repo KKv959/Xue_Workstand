@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { selectVoiceReferenceSamples, selectCommentVoiceReferences, groupCommentVoiceReferences, COMMENT_REFERENCE_CHAR_BUDGET, type HotCommentSample } from "../src/lib/engagement-research";
-import { selectCommentSamples } from "../src/lib/engagement";
+import { polishOrganicAiComment, selectCommentSamples } from "../src/lib/engagement";
+import { normalizePlatformEmotes } from "../src/lib/engagement-style";
 import { buildEngagementTransportGuard } from "../src/lib/engagement-transport";
 import { AI_POLICIES } from "../src/lib/ai-policy-catalog";
 import { validateAiSettings } from "../src/lib/storage/ai-settings";
@@ -39,4 +40,41 @@ test("停用原评审核与重规划节点，但旧配置仍可读取且不丢�
   const legacy = { schemaVersion: 1, revision: 2, updatedAt: null, overrides: { comment_review: { model: "old-model", effort: "medium" }, comment_replan: { model: "old-model", effort: "low" } } };
   assert.deepEqual(validateAiSettings(legacy), legacy);
   assert.throws(() => validateAiSettings({ ...legacy, overrides: { unknown: { model: "x", effort: "low" } } }), /未知链路/);
+});
+
+test("跨平台表情规范化与自然流口语收口、去重及问句配额生效", () => {
+  assert.equal(normalizePlatformEmotes("别人修仙都在谈恋爱[doge][打call]", "douyin"), "别人修仙都在谈恋爱[看]");
+  assert.equal(normalizePlatformEmotes("这波操作绝了[看][尬笑]", "bilibili"), "这波操作绝了[doge][笑哭]");
+  assert.equal(normalizePlatformEmotes("真不错[赞][赞][赞][赞]", "douyin"), "真不错[赞]");
+
+  assert.equal(polishOrganicAiComment("群里回个「收到」别当确认。", "douyin"), "群里回个收到别当确认");
+  assert.equal(polishOrganicAiComment("先领咖啡[doge]。", "douyin"), "先领咖啡[看]");
+
+  const guard = buildEngagementTransportGuard([]);
+  const selected = selectCommentSamples([
+    "25",
+    "[65]",
+    "不错不错，值得玩玩[玫瑰][玫瑰][玫瑰]",
+    "这个画风看着挺顺眼的",
+    "这个画风看着挺顺眼啊真不错",
+    "这游戏上线时间定了吗？",
+    "这游戏到底氪不氪啊？",
+    "单手能玩得过来不？",
+    "谢君豪一出来脑子里自动响BGM了"
+  ], guard, 10, [], {
+    rejectShill: true,
+    dedupeSimilar: true,
+    maxQuestionCount: 1,
+    genericLimit: 1,
+    sourceAnchorTokens: ["谢君豪", "画风"]
+  });
+  assert.deepEqual(selected.items, [
+    "这个画风看着挺顺眼的",
+    "这游戏上线时间定了吗？",
+    "谢君豪一出来脑子里自动响BGM了"
+  ]);
+  assert.equal(selected.lowSignalRejectedCount, 2);
+  assert.equal(selected.syntheticRejectedCount, 1);
+  assert.equal(selected.nearDuplicateRejectedCount, 1);
+  assert.equal(selected.repeatedStyleRejectedCount, 2);
 });

@@ -185,6 +185,37 @@ test("合并检索结果去重，兼顾方向和作者", () => {
   assert.deepEqual(selected.map((row) => row.id), ["A", "C"]);
 });
 
+test("多批并行生成按槽位穿插输出，失败时保留已完成同波次批次", async () => {
+  const state = checkpoint();
+  const seenMeta: Array<{ index: number; req: number; slot: number; total: number }> = [];
+  let failOnce = true;
+  await assert.rejects(runCommentPipeline({
+    state, count: 100, batchSize: 40, concurrency: 2, save: async () => {},
+    async generate(batch, _signal, meta) {
+      seenMeta.push({ index: batch.index, req: batch.requestedCount, slot: meta.slotInRound, total: meta.totalInRound });
+      if (batch.index === 1 && failOnce) {
+        failOnce = false;
+        throw new Error("批次1网络超时");
+      }
+      return { candidates: Array.from({ length: batch.requestedCount }, (_, i) => `B${batch.index}-${i}`), model: "test", attempts: 1 };
+    },
+    select: (comments) => comments
+  }), /批次1网络超时/);
+  assert.equal(state.batches[0].candidates?.length, 34, "同波次已成功的批次0必须落盘保留");
+  assert.equal(state.batches[1].candidates, undefined);
+  const result = await runCommentPipeline({
+    state, count: 100, batchSize: 40, concurrency: 2, save: async () => {},
+    async generate(batch, _signal, meta) {
+      assert.notEqual(batch.index, 0, "已成功的批次0恢复时不得重复生成");
+      seenMeta.push({ index: batch.index, req: batch.requestedCount, slot: meta.slotInRound, total: meta.totalInRound });
+      return { candidates: Array.from({ length: batch.requestedCount }, (_, i) => `B${batch.index}-${i}`), model: "test", attempts: 1 };
+    },
+    select: (comments) => comments
+  });
+  assert.equal(result.length, 100);
+  assert.deepEqual(result.slice(0, 6), ["B0-0", "B1-0", "B2-0", "B0-1", "B1-1", "B2-1"], "同轮多批应轮流穿插混合");
+});
+
 test("有检查点的纯评论任务自动恢复，混合弹幕任务保持手动恢复", () => {
   const input = { kind: "engagement" as const, checkpointId: "task", input: { sourceType: "text" as const, text: "正文", includeComments: true, commentCount: 50, includeDanmaku: false, danmakuCount: 0 } };
   assert.equal(isResumableJobKind("engagement", input), true);

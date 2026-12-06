@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { analyzeCoordinatedCommentSection, buildEngagementResearchPlanningPrompt, buildPlatformResearchTasks, buildSourceStats, filterQuarantinedVideoCommentSamples, normalizeEngagementResearchPlan } from "../src/lib/engagement-research";
 import {
+  analyzeCoordinatedCommentSection,
+  buildEngagementResearchPlanningPrompt,
+  buildPlatformResearchTasks,
+  buildSourceStats,
+  filterQuarantinedVideoCommentSamples,
+  isHarshDetractorComment,
+  isNoisyReferenceComment,
+  isShillOrWaterArmyComment,
+  normalizeEngagementResearchPlan
+} from "../src/lib/engagement-research";
+import {
+  filterRelevantRelatedVideos,
   isExcludedRelatedVideo
 } from "../src/lib/opencli-normalizers";
 
@@ -117,6 +128,38 @@ test("正文理解阶段接收全文，不注入机械摘要或具体搜索词�
 test("搜索来源依据必须和每个词一一对应并保留，不能只生成后丢失", () => {
   const sources = [{ query: "少女篮球", videoType: "宣传片讨论", discussion: "对校园故事的反应" }];
   assert.deepEqual(normalizeEngagementResearchPlan({ queries: ["少女篮球"], sources }).sources, sources);
+  assert.deepEqual(normalizeEngagementResearchPlan({ queries: ["少女篮球"], sources, organicAngles: ["画风有点眼熟", "担心后面太氪"] }).organicAngles, ["画风有点眼熟", "担心后面太氪"]);
   assert.throws(() => normalizeEngagementResearchPlan({ queries: ["少女篮球"], sources: [] }), /每个搜索词/);
   assert.throws(() => normalizeEngagementResearchPlan({ queries: ["少女篮球"], sources: [{ ...sources[0], query: "别的游戏" }] }), /不匹配/);
+});
+
+test("视频相关性过滤剔除推荐流无关视频，保留核心题材并把直命中排前面", () => {
+  const queries = ["纵横修仙界 手游 实机", "谢君豪 酒剑仙 纵横修仙界"];
+  const filtered = filterRelevantRelatedVideos([
+    { id: "opus", title: "能用上 Opus 5.5 的 9 个正规平台 #ClaudeOpus #AI工具" },
+    { id: "deepseek", title: "推荐5个新手必装的deepseek harness插件 #AI工具推荐" },
+    { id: "gta6", title: "共享自行车？GTA6开发片段展示 #steam游戏" },
+    { id: "xiuxian", title: "真特么帅！他满足了我对修仙的所有想象!" },
+    { id: "core", title: "【纵横修仙界】一个缝合问剑和鬼谷的新手游（实机测试）" },
+    { id: "jiujianxian", title: "十八年后，我才真正看懂酒剑仙！仙侠天花板" }
+  ], queries[0], queries);
+  assert.deepEqual(filtered.map((v) => v.id), ["core", "jiujianxian", "xiuxian"]);
+});
+
+test("单条水军背书、乱码和求三连会被参考池拦截，自然流质疑与吐槽保留", () => {
+  assert.equal(isShillOrWaterArmyComment("不错不错，值得玩玩[玫瑰][玫瑰][玫瑰]"), true);
+  assert.equal(isShillOrWaterArmyComment("好玩爱玩，特效拉满[赞][赞][赞]"), true);
+  assert.equal(isShillOrWaterArmyComment("措辞比我自己写的还专业，太省心"), true);
+  assert.equal(isShillOrWaterArmyComment("按截止时间排好序，再也不怕漏事了"), true);
+  assert.equal(isNoisyReferenceComment("vznnv:nhvvvuvgzvcdv ,990989.9no bmmn. mnb n..n.m0400990"), true);
+  assert.equal(isNoisyReferenceComment("投稿发现不小心点了评论筛选，跪求观众老爷们给点三连"), true);
+  assert.equal(isHarshDetractorComment("纯氪金游戏，不氪和氪金的越到后面差距越大，小氪没用[吃瓜]"), true);
+  assert.equal(isHarshDetractorComment("纯坑垃圾游戏，千万别下载"), true);
+
+  assert.equal(isShillOrWaterArmyComment("本质充钱踩头吗？"), false);
+  assert.equal(isHarshDetractorComment("本质充钱踩头吗？"), false);
+  assert.equal(isShillOrWaterArmyComment("画风不错，就是特效拉了，有待优化"), false);
+  assert.equal(isHarshDetractorComment("画风不错，就是特效拉了，有待优化"), false);
+  assert.equal(isShillOrWaterArmyComment("这价格别急着冲，先观望一下"), false);
+  assert.equal(isNoisyReferenceComment("你别说，这比问剑好看多了[吃瓜]"), false);
 });

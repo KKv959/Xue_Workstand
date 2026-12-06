@@ -25,7 +25,13 @@ test("C 正式入口双平台采集固定参考，补足150条且不重跑规划
     } else if (system.startsWith("为")) {
       prompts.push(prompt); const count = Number(prompt.match(/输出包含 (\d+) 条评论/)?.[1]); assert.ok(count > 0);
       const returnedCount = limited ? 1 : prompts.length === 1 ? count - 3 : count;
-      const comments = Array.from({ length: returnedCount }, () => "想问一下<br>这个体验细节" + (++generated));
+      const subjects = ["外屏", "内屏", "铰链", "折痕", "机身", "电池", "镜头", "系统", "价格", "重量", "壳膜", "信号", "充电", "音效", "售后", "配色"];
+      const actions = ["看表格", "回微信", "打游戏", "刷长文", "揣裤兜", "单手握", "分屏记", "拍夜景", "出差带", "放桌面", "开导航", "接电话", "看漫画"];
+      const feelings = ["挺顺手", "有点沉", "先观望", "还凑合", "真肉疼", "蛮省事", "得适应", "怕磕碰", "够用了", "略尴尬", "挺耐看"];
+      const comments = Array.from({ length: returnedCount }, () => {
+        const id = ++generated;
+        return `${subjects[id % subjects.length]}<br>${actions[(id * 3 + Math.floor(id / 16)) % actions.length]}${feelings[(id * 5 + Math.floor(id / 13)) % feelings.length]}第${id}条`;
+      });
       if (!limited && prompts.length === 1) comments.splice(0, 7, "啊", "[赞]", "https://example.com/test", "@张三", "很".repeat(150), "相同原句", "相同原句");
       content = JSON.stringify(comments);
     } else {
@@ -50,10 +56,11 @@ test("C 正式入口双平台采集固定参考，补足150条且不重跑规划
     assert.equal(result.record.comments?.items.length, 150);
     assert.ok(result.record.comments.items.every((item) => item.platform === "douyin" && item.origin === "ai_generated"));
     assert.equal(plans, 1);
-    assert.equal(prompts.length, 2, "模型少返回三条时仅补一次缺口");
+    assert.equal(prompts.length, 4, "150条拆3批顺序生成，首批缺9条后仅补1次缺口");
     assert.equal(reviewCalls, 0, "正式入口不得调用生成后 AI 审核");
-    assert.match(prompts[1], /补足缺少的 9 条评论/);
-    const priorComments = JSON.parse(prompts[1].split("<已生成评论>\n")[1].split("\n</已生成评论>")[0]);
+    assert.ok(prompts[1].includes("<已生成评论>"), "顺序第2批必须收到第1批已生成评论避免重复写同类梗");
+    assert.match(prompts[3], /补足缺少的 9 条评论/);
+    const priorComments = JSON.parse(prompts[3].split("<已生成评论>\n")[1].split("\n</已生成评论>")[0]);
     assert.deepEqual(priorComments, result.record.comments.items.slice(0, 141).map((item) => item.text), "补量只接收已筛选的可用评论");
     assert.equal(result.record.comments.items.filter((item) => item.text === "相同原句").length, 1);
     assert.ok(result.record.comments.items.every((item) => !/https?:|@|<br>/.test(item.text) && item.text.length <= 140));
@@ -80,15 +87,14 @@ test("C 正式入口双平台采集固定参考，补足150条且不重跑规划
     assert.ok(researchCache.research.collectionSources.every((source: { videos: unknown[] }) => source.videos.length > 0 && source.videos.length <= 6));
     const auditDir = path.join(root, "engagement", ".cache", "model-calls");
     const auditFiles = await readdir(auditDir);
-    assert.equal(auditFiles.length, 3, "只记录规划与两次生成，不产生审核调用");
+    assert.equal(auditFiles.length, 5, "只记录1次规划与4次生成，不产生审核调用");
     const auditRecords = await Promise.all(auditFiles.map(async (file) => JSON.parse(await readFile(path.join(auditDir, file), "utf8"))));
     assert.ok(auditRecords.every((record) => record.status === "completed" && record.messages.length === 2 && record.elapsedMs >= 0));
     assert.doesNotMatch(JSON.stringify(auditRecords), /secret-token-for-audit-test|127\.0\.0\.1/);
-    const generationMessage = auditRecords.find((record) => record.policy === "comment_generate").messages[1].content;
-    assert.ok(generationMessage.includes("视频标题（含话题标签）：折叠手机 #十年逐光"));
+    const generationMessages = auditRecords.filter((record) => record.policy === "comment_generate").map((record) => record.messages[1].content);
+    assert.ok(generationMessages.every((message: string) => message.includes("视频标题（含话题标签）：折叠手机 #十年逐光")));
     assert.ok(auditRecords.every((record) => record.policy !== "comment_output_review"));
-    const referenceBlock = generationMessage.split("<表达参考>")[1].split("</表达参考>")[0];
-    assert.equal((referenceBlock.match(/^\[(?:douyin|bilibili)\] /gm) || []).length, 2);
+    const referenceBlock = prompts[0].split("<表达参考>")[1].split("</表达参考>")[0];
     const promptReferences = [...referenceBlock.matchAll(/^\[(\d+)\] (.+)$/gm)];
     assert.deepEqual(promptReferences.map((row) => Number(row[1])), promptReferences.map((_, index) => index));
     assert.deepEqual(promptReferences.map((row) => row[2]).sort(), researchCache.research.referenceSamples.map((sample: { text: string }) => sample.text).sort(), "提示词保留全部所选原话，不概括或改写");

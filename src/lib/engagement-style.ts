@@ -84,9 +84,49 @@ const PICTOGRAPH_PATTERN = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
 const PICTOGRAPH_GLOBAL_PATTERN = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu;
 
 const PRESET_EMOTES: Record<EngagementStyleChannel, string[]> = {
-  douyin_comment: ["[捂脸]", "[流泪]", "[发呆]", "[看]", "[尬笑]", "[灵机一动]", "[泪奔]", "[赞]"],
-  bilibili_comment: ["[doge]"],
+  douyin_comment: ["[捂脸]", "[流泪]", "[发呆]", "[看]", "[尬笑]", "[灵机一动]", "[泪奔]", "[赞]", "[笑哭]", "[吃瓜]"],
+  bilibili_comment: ["[doge]", "[吃瓜]", "[笑哭]", "[捂脸]", "[藏狐]", "[妙啊]", "[支持]", "[滑稽]"],
   bilibili_danmaku: []
+};
+
+const BILIBILI_ONLY_EMOTES: Record<string, string> = {
+  "[doge]": "[看]",
+  "[脱单doge]": "[看]",
+  "[doge_金箍]": "[看]",
+  "[藏狐]": "[发呆]",
+  "[滑稽]": "[看]",
+  "[妙啊]": "",
+  "[打call]": "",
+  "[喜欢]": "",
+  "[给心心]": "",
+  "[星星眼]": "",
+  "[辣眼睛]": "",
+  "[撇嘴]": "",
+  "[豹富]": "",
+  "[泣不成声]": "[流泪]",
+  "[支持]": "",
+  "[酸了]": "",
+  "[歪嘴]": "",
+  "[点赞]": "[赞]"
+};
+
+const DOUYIN_ONLY_EMOTES: Record<string, string> = {
+  "[看]": "[doge]",
+  "[尬笑]": "[笑哭]",
+  "[灵机一动]": "",
+  "[泪奔]": "[大哭]",
+  "[机智]": "[doge]",
+  "[黑脸]": "",
+  "[懵]": "",
+  "[石化]": "",
+  "[暗中观察]": "[doge]",
+  "[黄脸干杯]": "",
+  "[666]": "",
+  "[钱]": "",
+  "[举手]": "",
+  "[击掌]": "",
+  "[送心]": "",
+  "[比心]": ""
 };
 
 const PRESET_EMOTE_RATES: Record<EngagementStyleChannel, number> = {
@@ -205,6 +245,19 @@ export function hasNativeEmote(value: string) {
 export function findUnsupportedNativeEmotes(value: string, profile: EngagementStyleProfile) {
   const allowed = new Set(profile.nativeEmotes);
   return uniqueText(extractNativeEmotes(value).filter((emote) => !allowed.has(emote)));
+}
+
+/** 清理跨平台违和表情与水军式连续表情堆叠（如 [赞][赞][赞]）。 */
+export function normalizePlatformEmotes(value: string, platform: Platform) {
+  const map = platform === "douyin" ? BILIBILI_ONLY_EMOTES : DOUYIN_ONLY_EMOTES;
+  let text = value.replace(NATIVE_EMOTE_PATTERN, (emote) => {
+    if (platform === "douyin" && /^\[(?:tv_|热词系列_|小电视|2233)/.test(emote)) return "";
+    if (emote in map) return map[emote];
+    return emote;
+  });
+  // 连续 3 个以上相同表情压缩为 1 个，避免买量感。
+  text = text.replace(/(\[[^\]\n]{1,12}\])\1{2,}/g, "$1");
+  return text.replace(/\s+/g, " ").trim();
 }
 
 export function formatEngagementStyleProfile(profile: EngagementStyleProfile) {

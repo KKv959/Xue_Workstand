@@ -230,9 +230,14 @@ async function refreshDouyinHotlistUnlocked(options: {
   const resolved = await resolveWatchlistAccounts(targetIds);
   const concurrency = resolveRefreshConcurrency(resolved.accounts.length);
   let processedCount = 0;
-  const reportProgress = async (result: DouyinHotlistRefreshAccountResult) => {
-    processedCount += 1;
-    await options.onProgress?.({ completed: processedCount, total: targetIds.length, result });
+  let progressChain: Promise<void> = Promise.resolve();
+  const reportProgress = (result: DouyinHotlistRefreshAccountResult) => {
+    const next = progressChain.then(async () => {
+      processedCount += 1;
+      await options.onProgress?.({ completed: processedCount, total: targetIds.length, result });
+    });
+    progressChain = next.catch(() => undefined);
+    return next;
   };
   const results = await refreshDouyinHotlistAccounts(
     resolved.accounts,
@@ -351,7 +356,8 @@ async function refreshDouyinHotlistAccounts(
     .map((account, index) => ({ account, index }))
     .filter((entry) => entry.account.platform !== "douyin" || douyinEntries.length <= 1);
 
-  if (singleEntries.length) {
+  const runSingleEntries = async () => {
+    if (!singleEntries.length) return;
     const singleResults = await mapWithConcurrency(
       singleEntries,
       concurrency,
@@ -364,9 +370,10 @@ async function refreshDouyinHotlistAccounts(
     singleResults.forEach((result, index) => {
       results[singleEntries[index].index] = result;
     });
-  }
+  };
 
   if (douyinEntries.length <= 1) {
+    await runSingleEntries();
     return results.map((result, index) => result || {
       accountId: accounts[index].id,
       error: "视频热榜刷新没有返回这个账号的结果。",
@@ -376,37 +383,42 @@ async function refreshDouyinHotlistAccounts(
     });
   }
 
-  throwIfAborted(signal);
-  await collectDouyinPostVideosBatch({
-    accounts: douyinEntries.map((entry) => entry.account),
-    concurrency,
-    fromDate: window.fromDate,
-    limit,
-    signal,
-    toDate: window.toDate,
-    onResult: async (batchResult) => {
-      throwIfAborted(signal);
-      const resultIndex = douyinEntries.find((entry) => entry.account.id === batchResult.account.id)!.index;
-      if (batchResult.status === "failed") {
-        results[resultIndex] = {
-          accountId: batchResult.account.id,
-          error: batchResult.error || "抖音批量抓取失败，已跳过单账号重试。",
-          mode: "batch",
-          name: batchResult.account.name,
-          rawCount: batchResult.rawCount,
-          status: "failed"
-        };
-        await onResult?.(results[resultIndex]);
-        return;
-      }
+  const runDouyinBatch = async () => {
+    throwIfAborted(signal);
+    await collectDouyinPostVideosBatch({
+      accounts: douyinEntries.map((entry) => entry.account),
+      concurrency,
+      fromDate: window.fromDate,
+      limit,
+      signal,
+      toDate: window.toDate,
+      onResult: async (batchResult) => {
+        throwIfAborted(signal);
+        const resultIndex = douyinEntries.find((entry) => entry.account.id === batchResult.account.id)!.index;
+        if (batchResult.status === "failed") {
+          results[resultIndex] = {
+            accountId: batchResult.account.id,
+            error: batchResult.error || "抖音批量抓取失败，已跳过单账号重试。",
+            mode: "batch",
+            name: batchResult.account.name,
+            rawCount: batchResult.rawCount,
+            status: "failed"
+          };
+          await onResult?.(results[resultIndex]);
+          return;
+        }
 
-      results[resultIndex] = await saveDouyinHotlistRefreshResult(batchResult.account, batchResult.videos, batchResult.rawCount, {
-        mode: "batch",
-        raw: batchResult.raw
-      });
-      await onResult?.(results[resultIndex]);
-    }
-  });
+        results[resultIndex] = await saveDouyinHotlistRefreshResult(batchResult.account, batchResult.videos, batchResult.rawCount, {
+          mode: "batch",
+          raw: batchResult.raw
+        });
+        await onResult?.(results[resultIndex]);
+      }
+    });
+  };
+
+  // B站单账号适配器（adapter:bilibili）与抖音共享会话（browser:content-workbench-browser）使用独立标签页与队列，并行执行。
+  await Promise.all([runSingleEntries(), runDouyinBatch()]);
 
   return results.map((result, index) => result || {
     accountId: accounts[index].id,

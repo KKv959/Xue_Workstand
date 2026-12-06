@@ -34,6 +34,7 @@ import {
 import { createAbortError, isAbortError, nowIso, safeSegment, shortHash, toNumber } from "./utils";
 import {
   containsPlatformUserMention,
+  filterRelevantRelatedVideos,
   firstNumber,
   isExcludedRelatedVideo,
   selectRelatedCommentVideos,
@@ -247,11 +248,12 @@ export async function getDouyinRelatedTopicComments(
       const stdout = await runPersistentOpenCliBrowserAdapter([
         "douyin", "search", phrase, "--limit", String(Math.min(30, Math.max(videoLimit * 4, 20))), "-f", "json"
       ], { timeout: 45_000, signal: options.signal, onTiming: options.onTiming, timingStage: "douyin.comments.search" });
-      const videos = asArray(parseJsonish(stdout)).map(normalizeDouyinRelatedVideo)
+      const rawVideos = asArray(parseJsonish(stdout)).map(normalizeDouyinRelatedVideo)
         .filter((video): video is DouyinRelatedCommentVideo => Boolean(video?.id))
         .filter((video) => !isExcludedRelatedVideo(video.id, options.excludedVideoIds));
+      const videos = filterRelevantRelatedVideos(rawVideos, phrase, queries);
       groups.push({ query: phrase, videos });
-      if (!videos.length) searchErrors.push(`抖音搜索「${phrase}」没有可采集的视频`);
+      if (!videos.length) searchErrors.push(rawVideos.length ? `抖音搜索「${phrase}」返回的视频均与主题无关，已过滤` : `抖音搜索「${phrase}」没有可采集的视频`);
     } catch (error) {
       if (isAbortError(error)) throw error;
       const detail = formatErrorMessage(error);
@@ -581,7 +583,8 @@ export async function collectDouyinPostVideosBatch(input: {
       for (const account of input.accounts) await emit(makeFailedDouyinBatchCollectResult(account, `抖音共享会话初始化失败：${formatErrorMessage(error)}`));
       return results;
     }
-    for (const accounts of chunkItems(input.accounts, Math.max(6, concurrency))) {
+    const chunkSize = input.ranking ? Math.max(6, concurrency) : Math.max(12, concurrency * 4);
+    for (const accounts of chunkItems(input.accounts, chunkSize)) {
       if (input.signal?.aborted) throw createAbortError();
       if (accessError) {
         const reason = pausedDouyinRefreshError(accessError);

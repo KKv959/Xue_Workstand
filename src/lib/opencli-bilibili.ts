@@ -21,6 +21,7 @@ import { Account, CollectOrder, Video } from "./types";
 import { isAbortError, nowIso, safeSegment, shortHash, toNumber } from "./utils";
 import {
   containsPlatformUserMention,
+  filterRelevantRelatedVideos,
   firstNumber,
   isExcludedRelatedVideo,
   selectRelatedCommentVideos,
@@ -220,11 +221,12 @@ export async function getBilibiliRelatedTopicComments(
       const stdout = await runPersistentOpenCliBrowserAdapter([
         "bilibili", "search", phrase, "--type", "video", "--limit", String(Math.max(videoLimit * 8, 24)), "-f", "json"
       ], { timeout: 30_000, signal: options.signal });
-      const videos = asArray(parseJsonish(stdout)).map(normalizeBilibiliRelatedVideo)
+      const rawVideos = asArray(parseJsonish(stdout)).map(normalizeBilibiliRelatedVideo)
         .filter((video): video is BilibiliRelatedCommentVideo => Boolean(video?.id))
         .filter((video) => !isExcludedRelatedVideo(video.id, options.excludedVideoIds));
+      const videos = filterRelevantRelatedVideos(rawVideos, phrase, queries);
       groups.push({ query: phrase, videos });
-      if (!videos.length) searchErrors.push(`B站搜索「${phrase}」没有可采集的视频`);
+      if (!videos.length) searchErrors.push(rawVideos.length ? `B站搜索「${phrase}」返回的视频均与主题无关，已过滤` : `B站搜索「${phrase}」没有可采集的视频`);
     } catch (error) {
       if (isAbortError(error, options.signal)) throw error;
       const detail = error instanceof Error ? error.message : String(error);

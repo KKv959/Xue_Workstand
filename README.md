@@ -112,7 +112,7 @@ npm run remote:rollback   # 回退上一可用版本
 
 文字生成、风格分析、评论弹幕、提示词辅助、热点分析、图片理解和图片生成均通过中转站调用。`/ai-settings` 只用于按业务环节选择中转模型与推理强度，不需要连接账号或保存本机凭证。
 
-示例配置使用 `gpt-6.2-sol` 作为主对话和联网检索模型。评论生成与补齐的默认模型是 `gpt-6.2-astra`。各环节已保存的模型与推理强度优先于默认值。
+示例配置使用 `gpt-5.6-sol` 作为主对话、联网检索与各后端 AI 链路的默认模型。各环节已保存的模型与推理强度优先于默认值。
 
 在 `.env.local` 配置 `CHAT_API_KEY`、`CHAT_BASE_URL`、`CHAT_MODEL`；中转站只兼容 Chat Completions 时设置 `CHAT_WIRE_API=chat_completions`，不确定时使用 `auto`。需要备用节点时配置 `CHAT_FALLBACK_*`，联网检索可单独配置 `WEB_RESEARCH_*`。图片生成使用 `IMAGE_*` 配置。
 
@@ -145,7 +145,7 @@ npm run remote:rollback   # 回退上一可用版本
 - `DOUYIN_TRANSCRIBE_CONCURRENCY`：抖音批量转写并发数，默认 `3`，建议保持在 `1-4`。
 - `DOUYIN_HOTLIST_REFRESH_CONCURRENCY`：视频热榜账号刷新并发数，默认 `2`，允许 `1-5`；抖音使用共享会话内的有界并发，每六个账号返回后保存结果并更新进度，分页间隔 `250ms`。变量名沿用旧版抖音热榜配置。
 - `CHAT_API_KEY`、`CHAT_BASE_URL`、`CHAT_RESPONSES_URL`、`CHAT_COMPLETIONS_URL`、`CHAT_MODEL`、`CHAT_WIRE_API`、`CHAT_REASONING_EFFORT`、`CHAT_SERVICE_TIER`：中转站对话模型配置，用于自动提炼风格和生成文案。新中转站如果只兼容 OpenAI Chat Completions，可设 `CHAT_WIRE_API=chat_completions`；不确定时可设 `CHAT_WIRE_API=auto`，系统会在 Responses 不兼容时自动切到 Chat Completions。`CHAT_BASE_URL` 可以填中转站根地址，也可以用 `CHAT_RESPONSES_URL` / `CHAT_COMPLETIONS_URL` 指定完整接口地址。`OPENAI_API_KEY`、`OPENAI_BASE_URL`、`OPENAI_MODEL` 仅作为兼容命名读取，仍通过中转站发送。
-- `CHAT_FALLBACK_API_KEY`、`CHAT_FALLBACK_BASE_URL`、`CHAT_FALLBACK_RESPONSES_URL`、`CHAT_FALLBACK_COMPLETIONS_URL`、`CHAT_FALLBACK_MODEL`、`CHAT_FALLBACK_WIRE_API`、`CHAT_FALLBACK_REASONING_EFFORT`、`CHAT_FALLBACK_SERVICE_TIER`、`CHAT_FALLBACK_PROXY_URL`、`CHAT_FALLBACK_ENABLED`：第一备用对话模型配置。默认配置为 `https://www.fhl.mom` / `gpt-6.1-sol` / `responses` / `xhigh`，但必须单独填写 `CHAT_FALLBACK_API_KEY` 或 `FHL_API_KEY` 才会启用，避免把主模型 key 发到旧中转站。还可按相同后缀配置 `CHAT_FALLBACK_2_*` 至 `CHAT_FALLBACK_5_*`，系统会依次尝试。
+- `CHAT_FALLBACK_API_KEY`、`CHAT_FALLBACK_BASE_URL`、`CHAT_FALLBACK_RESPONSES_URL`、`CHAT_FALLBACK_COMPLETIONS_URL`、`CHAT_FALLBACK_MODEL`、`CHAT_FALLBACK_WIRE_API`、`CHAT_FALLBACK_REASONING_EFFORT`、`CHAT_FALLBACK_SERVICE_TIER`、`CHAT_FALLBACK_PROXY_URL`、`CHAT_FALLBACK_ENABLED`：第一备用对话模型配置。默认配置为 `https://www.fhl.mom` / `gpt-5.6-sol` / `responses` / `xhigh`，但必须单独填写 `CHAT_FALLBACK_API_KEY` 或 `FHL_API_KEY` 才会启用，避免把主模型 key 发到旧中转站。还可按相同后缀配置 `CHAT_FALLBACK_2_*` 至 `CHAT_FALLBACK_5_*`，系统会依次尝试。
 - `CHAT_PROXY_URL`：可选。若 Node/Next 直连模型服务失败，可设为本机代理，例如 `http://127.0.0.1:7890`。
 - `BILIBILI_HTTP_PROXY`：可选，仅用于 B站公开详情、评论和短链接的后台 HTTP 请求。Node 不自动跟随 macOS 系统代理；直连超时时可填写已验证的本机 HTTP 代理（如 `http://127.0.0.1:7890`）。留空保持直连，浏览器抓取逻辑不变。
 - 本机模型请求按代理地址复用连接池，空闲连接默认保留 30 秒（服务端 keep-alive 提示优先），最多保留 8 个代理池；淘汰时等待在途请求结束。直连继续使用 Undici 默认连接池，云端继续使用原生 fetch。此优化减少重复建连，不改变模型、推理强度或重试策略。

@@ -1,5 +1,7 @@
 const DOUYIN_BROWSER_SEARCH_LIMIT = 12;
 const DOUYIN_POST_PAGE_SIZE = 20;
+const DOUYIN_POST_MIN_PAGE_SIZE = 12;
+const DOUYIN_POST_PINNED_HEADROOM = 3;
 
 export const DOUYIN_SEARCH_EXTRACT_JS = `
 (async () => {
@@ -514,6 +516,7 @@ function buildDouyinPostExtractRuntimeJs(options: {
   }));
   const concurrency = clampPositiveInteger(options.concurrency, 1);
   const limit = clampPositiveInteger(options.limit, 1);
+  const pageSize = resolveDouyinPostPageSize({ limit, ranking: options.ranking, toEpoch });
   const returnStatement = options.returnRowsOnly
     ? `
   const first = await fetchAccount(accounts[0]);
@@ -542,7 +545,7 @@ function buildDouyinPostExtractRuntimeJs(options: {
   const concurrency = ${concurrency};
   const fromEpoch = ${fromEpoch ?? "null"};
   const toEpoch = ${toEpoch ?? "null"};
-  const pageSize = ${DOUYIN_POST_PAGE_SIZE};
+  const pageSize = ${pageSize};
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   let accessError = "";
   const readUifid = () => {
@@ -600,21 +603,39 @@ function buildDouyinPostExtractRuntimeJs(options: {
 
   const fetchPage = async (targetUrl) => {
     let lastError = "";
+    let lastErrorKind = "parse";
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (accessError) throw new Error(accessError);
       const url = new URL(targetUrl);
       url.searchParams.set("uifid", readUifid());
-      const response = await fetch(url.toString(), {
-        signal: AbortSignal.timeout(15000),
-        credentials: "include",
-        headers: {
-          accept: "application/json, text/plain, */*"
-        }
-      });
-      const text = await response.text();
+      let response;
+      let text = "";
+      try {
+        response = await fetch(url.toString(), {
+          signal: AbortSignal.timeout(attempt === 0 ? 10000 : 15000),
+          credentials: "include",
+          headers: {
+            accept: "application/json, text/plain, */*"
+          }
+        });
+        text = await response.text();
+      } catch (error) {
+        lastError = error && typeof error === "object" && "message" in error && error.message
+          ? String(error.message)
+          : String(error);
+        lastErrorKind = "network";
+        if (attempt < 2) await sleep(500 * (attempt + 1));
+        continue;
+      }
       if (!response.ok) {
         const message = "aweme/post " + response.status + (text ? ": " + text.slice(0, 120) : "");
         if ([401, 403, 444, 429].includes(response.status)) accessError = message;
+        if (response.status >= 500 && attempt < 2) {
+          lastError = message;
+          lastErrorKind = "http";
+          await sleep(500 * (attempt + 1));
+          continue;
+        }
         throw new Error(message);
       }
       if (text.trim()) {
@@ -623,6 +644,7 @@ function buildDouyinPostExtractRuntimeJs(options: {
           data = JSON.parse(text);
         } catch (error) {
           lastError = error instanceof Error ? error.message : String(error);
+          lastErrorKind = "parse";
         }
         if (data) {
           if (data.status_code && Number(data.status_code) !== 0) throw new Error("抖音接口业务错误：" + data.status_code);
@@ -631,8 +653,12 @@ function buildDouyinPostExtractRuntimeJs(options: {
         }
       } else {
         lastError = "empty response";
+        lastErrorKind = "parse";
       }
-      await sleep(800 * (attempt + 1));
+      if (attempt < 2) await sleep(500 * (attempt + 1));
+    }
+    if (lastErrorKind === "network" || lastErrorKind === "http") {
+      throw new Error(lastError || "Failed to fetch");
     }
     throw new Error("aweme/post JSON parse failed: " + lastError);
   };
@@ -1015,4 +1041,16 @@ function boundaryDateToEpochSeconds(value: string | undefined, boundary: "start"
 
 function clampPositiveInteger(value: number, fallback: number) {
   return Number.isFinite(value) && value > 0 ? Math.trunc(value) : fallback;
+}
+
+/** 近期小条数抓取按 limit + 置顶余量收窄单页条数，减小 aweme/post 单次 1-2MB 响应体；历史区间与全量排序保持 20。 */
+function resolveDouyinPostPageSize(options: {
+  limit: number;
+  ranking?: "likes" | "comments";
+  toEpoch: number | null;
+}) {
+  if (options.ranking) return DOUYIN_POST_PAGE_SIZE;
+  const yesterdayEpoch = Math.floor(Date.now() / 1000) - 86_400;
+  if (options.toEpoch && options.toEpoch < yesterdayEpoch) return DOUYIN_POST_PAGE_SIZE;
+  return Math.min(DOUYIN_POST_PAGE_SIZE, Math.max(options.limit + DOUYIN_POST_PINNED_HEADROOM, DOUYIN_POST_MIN_PAGE_SIZE));
 }

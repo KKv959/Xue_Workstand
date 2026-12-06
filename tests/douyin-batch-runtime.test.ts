@@ -146,3 +146,49 @@ test("历史采集短批次返回游标，下一批从游标继续并最终结�
   assert.equal(last.rows[0].aweme_id, "old");
   assert.deepEqual(seenCursors, ["0", "123"]);
 });
+
+test("网络瞬断与 5xx 响应自动重试并恢复，不直接判账号失败", async () => {
+  let calls = 0;
+  const created = Math.floor(Date.parse("2026-09-07T10:00:00Z") / 1000);
+  const result = await run(async () => {
+    calls++;
+    if (calls === 1) throw new TypeError("Failed to fetch");
+    if (calls === 2) return { ok: false, status: 502, text: async () => "Bad Gateway" };
+    return { ok: true, text: async () => JSON.stringify({ status_code: 0, aweme_list: [{ aweme_id: "ok-1", create_time: created }], has_more: 0, max_cursor: 0 }) };
+  });
+  assert.equal(calls, 3);
+  assert.equal(result[0].status, "completed");
+  assert.equal(result[0].rows[0].aweme_id, "ok-1");
+});
+
+test("连续网络失败耗尽 3 次重试后保留原始网络错误信息", async () => {
+  let calls = 0;
+  const result = await run(async () => {
+    calls++;
+    throw new TypeError("Failed to fetch");
+  });
+  assert.equal(calls, 3);
+  assert.equal(result[0].status, "failed");
+  assert.equal(result[0].error, "Failed to fetch");
+});
+
+test("近期小条数抓取收窄单页 count 减小响应体，历史区间与排行模式保持 20", async () => {
+  const today = new Date().toISOString().slice(0, 10);
+  const seenCounts: string[] = [];
+  const captureCount = async (options: { limit: number; ranking?: "likes" | "comments"; toDate?: string }) => {
+    await vm.runInNewContext(buildDouyinBatchPostExtractJs({
+      accounts: [{ id: "a", uid: "a", name: "a" }], concurrency: 1, ...options
+    }), {
+      document: { cookie: "UIFID=test" }, URL, AbortSignal, setTimeout: (fn: () => void) => fn(),
+      fetch: async (url: string) => {
+        seenCounts.push(new URL(url).searchParams.get("count") || "");
+        return { ok: true, text: async () => JSON.stringify({ aweme_list: [], has_more: 0, max_cursor: 0 }) };
+      }
+    });
+  };
+  await captureCount({ limit: 10, toDate: today });
+  await captureCount({ limit: 5 });
+  await captureCount({ limit: 10, toDate: "2026-01-01" });
+  await captureCount({ limit: 10, toDate: today, ranking: "likes" });
+  assert.deepEqual(seenCounts, ["13", "12", "20", "20"]);
+});
