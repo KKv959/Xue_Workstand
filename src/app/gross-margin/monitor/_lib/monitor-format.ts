@@ -47,8 +47,25 @@ export function getPlayActivity(growth: ReturnType<typeof getMonitorPlayGrowth>)
   return { label: "未增长", tone: "neutral" };
 }
 
+export function partitionDisplayMetrics(record: GrossMarginMonitorRecord) {
+  const metrics = getDisplayMetrics(record);
+  const pending: GrossMarginMonitorMetric[] = [];
+  const met: GrossMarginMonitorMetric[] = [];
+  for (const metric of metrics) {
+    if (isMetricMet(metric)) met.push(metric);
+    else pending.push(metric);
+  }
+  // 未达标项按缺口比例从高到低排，同比例保留原有指标顺序。
+  pending.sort((left, right) => {
+    const leftRatio = typeof left.current === "number" ? left.differencePercent : -1;
+    const rightRatio = typeof right.current === "number" ? right.differencePercent : -1;
+    return rightRatio - leftRatio;
+  });
+  return { pending, met };
+}
+
 export function getGrowthTone(range: PlayGrowthRange | null) {
-  return range === null ? "muted" : range.delta > 0 ? "positive" : range.delta < 0 ? "negative" : "";
+  return range === null || range.delta === 0 ? "muted" : range.delta > 0 ? "positive" : "negative";
 }
 
 export function getOverallGap(record: GrossMarginMonitorRecord) {
@@ -102,7 +119,13 @@ export function formatMetricPercent(metric: GrossMarginMonitorMetric) {
   if (metric.manualOnly && metric.service !== "mustFire") return "/";
   if (metric.service === "mustFire" && typeof metric.current !== "number") return "待填写";
   if (typeof metric.current !== "number") return "待刷新";
+  if (metric.difference <= 0) return "已达标";
   return formatPercent(metric.differencePercent);
+}
+
+export function isMetricMet(metric: GrossMarginMonitorMetric) {
+  if (metric.manualOnly && metric.service !== "mustFire") return false;
+  return typeof metric.current === "number" && metric.difference <= 0;
 }
 
 export function formatMetricCurrentValue(metric: GrossMarginMonitorMetric, platform: GrossMarginMonitorRecord["platform"]) {
@@ -113,8 +136,8 @@ export function formatMetricCurrentValue(metric: GrossMarginMonitorMetric, platf
 }
 
 export function getMetricProgress(metric: GrossMarginMonitorMetric) {
-  if (typeof metric.current !== "number") return 0;
-  return Math.min(100, Math.max(0, (metric.current / metric.target) * 100));
+  if (typeof metric.current !== "number" || metric.current <= 0 || metric.target <= 0) return 0;
+  return Math.min(100, Math.max(4, (metric.current / metric.target) * 100));
 }
 
 export function getMetricRefreshDelta(record: GrossMarginMonitorRecord, service: GrossMarginMonitorMetric["service"]) {
@@ -190,6 +213,58 @@ export function formatMonthDay(value?: string) {
     month: "2-digit",
     day: "2-digit"
   });
+}
+
+export function formatRefreshAge(value: string | undefined, now: number) {
+  if (!value) return "尚未刷新";
+  const time = +new Date(value);
+  if (Number.isNaN(time)) return "尚未刷新";
+  const diffMs = Math.max(0, now - time);
+  if (diffMs < 60_000) return "刚刚更新";
+  if (diffMs < 60 * 60_000) return `${Math.floor(diffMs / 60_000)}分钟前`;
+  const date = new Date(time);
+  const current = new Date(now);
+  const sameDay =
+    date.getFullYear() === current.getFullYear() &&
+    date.getMonth() === current.getMonth() &&
+    date.getDate() === current.getDate();
+  if (sameDay) {
+    return `更新 ${date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}`;
+  }
+  return `更新 ${formatDateTime(value)}`;
+}
+
+export type MonitorSortMode = "recent" | "gap" | "account";
+
+export function parseMonitorSortMode(value: string | null): MonitorSortMode {
+  if (value === "account" || value === "gap") return value;
+  return "recent";
+}
+
+export function compareMonitorRecords(
+  left: GrossMarginMonitorRecord,
+  right: GrossMarginMonitorRecord,
+  sortMode: MonitorSortMode,
+  normalizeAccount: (name: string) => string
+) {
+  if (sortMode === "account") {
+    const leftAccount = normalizeAccount(left.accountName || "");
+    const rightAccount = normalizeAccount(right.accountName || "");
+    if (!leftAccount && rightAccount) return 1;
+    if (leftAccount && !rightAccount) return -1;
+    const accountDiff = leftAccount.localeCompare(rightAccount, "zh-CN", { numeric: true });
+    if (accountDiff !== 0) return accountDiff;
+  } else if (sortMode === "gap") {
+    const leftGap = getOverallGap(left);
+    const rightGap = getOverallGap(right);
+    const gapPercentDiff = rightGap.percent - leftGap.percent;
+    if (Math.abs(gapPercentDiff) > 0.0001) return gapPercentDiff;
+    const maxGapDiff = (right.maxDifferencePercent || 0) - (left.maxDifferencePercent || 0);
+    if (Math.abs(maxGapDiff) > 0.0001) return maxGapDiff;
+  }
+  const publishedTimeDiff = getSortTime(right.publishedAt) - getSortTime(left.publishedAt);
+  if (publishedTimeDiff !== 0) return publishedTimeDiff;
+  return getSortTime(right.updatedAt) - getSortTime(left.updatedAt);
 }
 
 export function getSortTime(value?: string) {

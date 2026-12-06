@@ -5,7 +5,9 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { usePathname, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
-  ArrowDownAZ,
+  Clock3,
+  LayoutGrid,
+  List,
   RefreshCw,
   Search
 } from "lucide-react";
@@ -32,15 +34,19 @@ import { getGrossMarginAccountNameOptions, normalizeGrossMarginAccountName } fro
 import { parseDate } from "@internationalized/date";
 import { getAutomaticMonitorRefreshRecordIds, MONITOR_AUTO_REFRESH_TITLE } from "../_lib/monitor-refresh-policy";
 import { MonitorDateFilter } from "../_components/MonitorDateFilter";
-import { useGrossMarginAccountRefresh } from "../_hooks/useGrossMarginAccountRefresh";
 import { useGrossMarginProjects } from "../_hooks/useGrossMarginProjects";
 import { MonitorCard } from "./_components/MonitorCard";
+import { MonitorTable } from "./_components/MonitorTable";
 import {
   buildMonitorDifferenceText,
+  compareMonitorRecords,
+  formatDateTime,
+  formatRefreshAge,
   getDayBoundaryTime,
   getOverallGap,
   getOverallGapTone,
-  getSortTime
+  getSortTime,
+  parseMonitorSortMode
 } from "./_lib/monitor-format";
 
 export function GrossMarginMonitorClient({
@@ -78,7 +84,6 @@ function GrossMarginMonitorPageContent({
   const searchParams = useSearchParams();
   const cachedOrInitialLibrary = getCachedGrossMarginLibrary() ?? initialLibrary ?? null;
   const [library, setLibrary] = useState<GrossMarginLibrary | null>(cachedOrInitialLibrary);
-  useGrossMarginAccountRefresh(library, setLibrary);
   const [loading, setLoading] = useState(!cachedOrInitialLibrary);
   const projects = useGrossMarginProjects();
   const [busy, setBusy] = useState("");
@@ -88,7 +93,38 @@ function GrossMarginMonitorPageContent({
   activeJobsLengthRef.current = activeJobs.length;
   const activeRefreshJobIdRef = useRef("");
   const [now, setNow] = useState(() => Date.now());
-  const cardGridRef = useRef<HTMLDivElement>(null);
+  const mountedAtRef = useRef(Date.now());
+  const mountedRef = useRef(true);
+  const librarySyncSeqRef = useRef(0);
+  const seenCompletedRefreshIdsRef = useRef<Set<string> | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const applyLibrarySnapshot = useCallback((nextLibrary: GrossMarginLibrary) => {
+    librarySyncSeqRef.current += 1;
+    setLibrary(nextLibrary);
+    setNow(Date.now());
+  }, []);
+
+  const syncLatestMonitorLibrary = useCallback(async (errorMessage: string) => {
+    const seq = ++librarySyncSeqRef.current;
+    try {
+      const latest = await refreshGrossMarginLibraryCache({ cachedAccountsOnly: true });
+      if (mountedRef.current && seq === librarySyncSeqRef.current) {
+        setLibrary(latest);
+        setNow(Date.now());
+      }
+    } catch (error) {
+      if (mountedRef.current) {
+        notify({ tone: "error", message: error instanceof Error ? error.message : errorMessage });
+      }
+    }
+  }, [notify]);
 
   useEffect(() => {
     // 只更新数据时效的展示，不触发采集；所有卡片共用一个时钟。
@@ -110,7 +146,9 @@ function GrossMarginMonitorPageContent({
   useEffect(() => () => {
     if (searchSyncTimerRef.current !== null) window.clearTimeout(searchSyncTimerRef.current);
   }, []);
-  const sortByAccount = searchParams.get("sort") === "account";
+  const sortMode = parseMonitorSortMode(searchParams.get("sort"));
+  const riskFilter = parseRiskFilter(searchParams.get("risk"));
+  const viewMode = parseViewMode(searchParams.get("view"));
   const rawSelectedAccount = searchParams.get("account") || "all";
   const selectedAccount = rawSelectedAccount === "all" ? "all" : normalizeGrossMarginAccountName(rawSelectedAccount);
   const projectFilter = searchParams.get("project") || "all";
@@ -132,7 +170,7 @@ function GrossMarginMonitorPageContent({
 
   const records = useMemo(() => library?.monitorRecords || [], [library]);
   const accountOptions = useMemo(() => getGrossMarginAccountNameOptions(records.map(record => record.accountName)), [records]);
-  const filteredRecords = useMemo(() => {
+  const baseFilteredRecords = useMemo(() => {
     const keyword = accountFilter.trim().toLowerCase();
     const accountKeyword = normalizeGrossMarginAccountName(accountFilter);
     const fromTime = getDayBoundaryTime(dateFromFilter, "start");
@@ -156,56 +194,72 @@ function GrossMarginMonitorPageContent({
       return true;
     });
   }, [accountFilter, dateFromFilter, dateToFilter, selectedAccount, projectFilter, records]);
+  const filteredRecords = useMemo(() => {
+    if (riskFilter === "all") return baseFilteredRecords;
+    return baseFilteredRecords.filter((record) => {
+      if (riskFilter === "gap") {
+        return getOverallGap(record).difference > 0;
+      }
+      if (riskFilter === "danger") {
+        const gap = getOverallGap(record);
+        return getOverallGapTone(gap.percent, record.status) === "danger";
+      }
+      return record.status === "failed" || record.status === "partial";
+    });
+  }, [baseFilteredRecords, riskFilter]);
   const sortedRecords = useMemo(
     () =>
-      [...filteredRecords].sort((left, right) => {
-        if (sortByAccount) {
-          const leftAccount = normalizeGrossMarginAccountName(left.accountName);
-          const rightAccount = normalizeGrossMarginAccountName(right.accountName);
-          if (!leftAccount && rightAccount) return 1;
-          if (leftAccount && !rightAccount) return -1;
-          const accountDiff = leftAccount.localeCompare(rightAccount, "zh-CN", { numeric: true });
-          if (accountDiff !== 0) return accountDiff;
-        }
-        const publishedTimeDiff = getSortTime(right.publishedAt) - getSortTime(left.publishedAt);
-        if (publishedTimeDiff !== 0) return publishedTimeDiff;
-        return getSortTime(right.updatedAt) - getSortTime(left.updatedAt);
-      }),
-    [filteredRecords, sortByAccount]
+      [...filteredRecords].sort((left, right) =>
+        compareMonitorRecords(left, right, sortMode, normalizeGrossMarginAccountName)
+      ),
+    [filteredRecords, sortMode]
   );
   const monitorProjects = useMemo(() => library?.monitorProjects || [], [library]);
-  const hasActiveFilters = Boolean(accountFilter.trim() || selectedAccount !== "all" || projectFilter !== "all" || dateFromFilter || dateToFilter);
+  const showProjectFilter = monitorProjects.length > 0 || projectFilter !== "all";
+  const hasActiveFilters = Boolean(accountFilter.trim() || selectedAccount !== "all" || projectFilter !== "all" || dateFromFilter || dateToFilter || riskFilter !== "all");
   const overview = useMemo(() => {
+    let unmetCount = 0;
     let highGapCount = 0;
     let refreshIssueCount = 0;
+    let latestRefreshedAt = "";
+    let latestRefreshedTime = 0;
 
-    sortedRecords.forEach((record) => {
+    baseFilteredRecords.forEach((record) => {
       const gap = getOverallGap(record);
+      if (gap.difference > 0) unmetCount += 1;
       if (getOverallGapTone(gap.percent, record.status) === "danger") highGapCount += 1;
       if (record.status === "failed" || record.status === "partial") refreshIssueCount += 1;
+      if (record.lastRefreshedAt) {
+        const refreshedTime = +new Date(record.lastRefreshedAt);
+        if (Number.isFinite(refreshedTime) && refreshedTime > latestRefreshedTime) {
+          latestRefreshedTime = refreshedTime;
+          latestRefreshedAt = record.lastRefreshedAt;
+        }
+      }
     });
 
-    return { highGapCount, refreshIssueCount };
-  }, [sortedRecords]);
+    return { unmetCount, highGapCount, refreshIssueCount, latestRefreshedAt };
+  }, [baseFilteredRecords]);
 
   useEffect(() => {
-    let ignore = false;
-    getGrossMarginLibrary()
+    if (cachedOrInitialLibrary) return;
+    const seq = ++librarySyncSeqRef.current;
+    getGrossMarginLibrary({ revalidate: true })
       .then((result) => {
-        if (!ignore) setLibrary(result);
+        if (mountedRef.current && seq === librarySyncSeqRef.current) {
+          setLibrary(result);
+          setNow(Date.now());
+        }
       })
       .catch((error) => {
-        if (!ignore) notify({ tone: "error", message: error instanceof Error ? error.message : "读取维护监控失败" });
+        if (mountedRef.current) notify({ tone: "error", message: error instanceof Error ? error.message : "读取维护监控失败" });
       })
       .finally(() => {
-        if (!ignore) setLoading(false);
+        if (mountedRef.current) setLoading(false);
       });
-    return () => {
-      ignore = true;
-    };
-  }, [notify]);
+  }, [cachedOrInitialLibrary, notify]);
 
-  function updateFilters(updates: Partial<Record<"q" | "account" | "project" | "from" | "to" | "sort", string>>) {
+  function updateFilters(updates: Partial<Record<"q" | "account" | "project" | "from" | "to" | "sort" | "risk" | "view", string>>) {
     const params = new URLSearchParams(window.location.search);
     params.delete("platform");
     for (const [key, value] of Object.entries(updates)) setOptionalQueryParam(params, key, value);
@@ -227,19 +281,6 @@ function GrossMarginMonitorPageContent({
     }, 250);
   }, []);
 
-  useEffect(() => {
-    const grid = cardGridRef.current;
-    if (!grid) return;
-    const onWheel = (event: globalThis.WheelEvent) => {
-      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-      if (grid.scrollWidth <= grid.clientWidth) return;
-      grid.scrollLeft += event.deltaY;
-      event.preventDefault();
-    };
-    grid.addEventListener("wheel", onWheel, { passive: false });
-    return () => grid.removeEventListener("wheel", onWheel);
-  }, [records.length, loading]);
-
   const projectOrdersByAccount = useMemo(() => {
     const orders = projects.source?.orders || [];
     const map = new Map<string, GrossMarginProjectOrder[]>();
@@ -259,14 +300,40 @@ function GrossMarginMonitorPageContent({
   }, [activeRefreshJobId, busy, trackedRefreshJob]);
 
   useEffect(() => {
-    if (!trackedRefreshJob || trackedRefreshJob.dataChange?.resource !== "gross-margin") return;
+    if (!trackedRefreshJob || !["queued", "running"].includes(trackedRefreshJob.status)) return;
+    if (trackedRefreshJob.dataChange?.resource !== "gross-margin") return;
     const dataRevision = trackedRefreshJob.dataRevision || 0;
     if (dataRevision <= (syncedRefreshDataRevisionsRef.current.get(trackedRefreshJob.id) || 0)) return;
     syncedRefreshDataRevisionsRef.current.set(trackedRefreshJob.id, dataRevision);
-    void refreshGrossMarginLibraryCache()
-      .then(setLibrary)
-      .catch((error) => notify({ tone: "error", message: error instanceof Error ? error.message : "刷新进度同步失败" }));
-  }, [notify, trackedRefreshJob]);
+    void syncLatestMonitorLibrary("刷新进度同步失败");
+  }, [syncLatestMonitorLibrary, trackedRefreshJob]);
+
+  useEffect(() => {
+    if (tasksLoading) return;
+    const completedJobs = recentJobs.filter((job) => job.kind === "gross-margin-refresh" && job.status === "completed");
+    if (seenCompletedRefreshIdsRef.current === null) {
+      const baseline = new Set<string>();
+      let needsSync = false;
+      for (const job of completedJobs) {
+        const finishedAt = Date.parse(job.completedAt || job.updatedAt) || 0;
+        if (finishedAt >= mountedAtRef.current) needsSync = true;
+        baseline.add(job.id);
+      }
+      seenCompletedRefreshIdsRef.current = baseline;
+      if (needsSync) void syncLatestMonitorLibrary("刷新结果读取失败");
+      return;
+    }
+    let hasNewlyCompleted = false;
+    for (const job of completedJobs) {
+      if (!seenCompletedRefreshIdsRef.current.has(job.id)) {
+        seenCompletedRefreshIdsRef.current.add(job.id);
+        hasNewlyCompleted = true;
+      }
+    }
+    if (hasNewlyCompleted) {
+      void syncLatestMonitorLibrary("刷新结果读取失败");
+    }
+  }, [recentJobs, syncLatestMonitorLibrary, tasksLoading]);
 
   useEffect(() => {
     if (loading || tasksLoading || busy || startingRefreshRef.current || activeRefreshJobId || activeJobs.length) return;
@@ -324,17 +391,13 @@ function GrossMarginMonitorPageContent({
     setActiveRefreshJobId("");
     setBusy("");
     if (job.status === "completed") {
-      const dataRevision = job.dataRevision || 0;
-      const syncedRevision = syncedRefreshDataRevisionsRef.current.get(job.id) || 0;
-      if (dataRevision > 0 && syncedRevision >= dataRevision) return;
-      if (dataRevision > 0) syncedRefreshDataRevisionsRef.current.set(job.id, dataRevision);
-      void refreshGrossMarginLibraryCache()
-        .then(setLibrary)
-        .catch((error) => notify({ tone: "error", message: error instanceof Error ? error.message : "刷新结果读取失败" }));
+      // 终态一律拉取一次最新快照，避免进行中旧请求或相同 dataRevision 跳过导致界面停留在刷新前。
+      if (seenCompletedRefreshIdsRef.current) seenCompletedRefreshIdsRef.current.add(job.id);
+      void syncLatestMonitorLibrary("刷新结果读取失败");
       return;
     }
     notify({ tone: "error", message: job.error || job.message || "批量刷新未完成" });
-  }, [activeJobs, activeRefreshJobId, notify, recentJobs]);
+  }, [activeJobs, activeRefreshJobId, notify, recentJobs, syncLatestMonitorLibrary]);
 
   async function handleSyncMustFire() {
     if (busy || activeJobs.length || startingRefreshRef.current) return;
@@ -356,7 +419,7 @@ function GrossMarginMonitorPageContent({
     setBusy(`refresh-${recordId}`);
     try {
       const result = await refreshGrossMarginMonitorRecord(recordId);
-      setLibrary(result.library);
+      applyLibrarySnapshot(result.library);
       notify({
         tone: result.record.status === "failed" || result.record.status === "partial" ? "warning" : "success",
         message:
@@ -372,13 +435,13 @@ function GrossMarginMonitorPageContent({
       startingRefreshRef.current = false;
       setBusy("");
     }
-  }, [notify]);
+  }, [applyLibrarySnapshot, notify]);
 
   const handleDelete = useCallback(async (recordId: string) => {
     setBusy(`delete-${recordId}`);
     try {
       const result = await deleteGrossMarginMonitorRecord(recordId);
-      setLibrary(result.library);
+      applyLibrarySnapshot(result.library);
       setDeleteTarget((current) => (current?.id === recordId ? null : current));
       notify({ tone: "success", message: "监控记录已删除" });
     } catch (error) {
@@ -386,13 +449,13 @@ function GrossMarginMonitorPageContent({
     } finally {
       setBusy("");
     }
-  }, [notify]);
+  }, [applyLibrarySnapshot, notify]);
 
   const handleUpdatePlayTarget = useCallback(async (recordId: string, target: number) => {
     setBusy(`play-target-${recordId}`);
     try {
       const result = await updateGrossMarginMonitorPlayTarget(recordId, target);
-      setLibrary(result.library);
+      applyLibrarySnapshot(result.library);
       notify({ tone: "success", message: "播放目标已更新" });
     } catch (error) {
       notify({ tone: "error", message: error instanceof Error ? error.message : "更新播放目标失败" });
@@ -400,13 +463,13 @@ function GrossMarginMonitorPageContent({
     } finally {
       setBusy("");
     }
-  }, [notify]);
+  }, [applyLibrarySnapshot, notify]);
 
   const handleUpdatePlayCurrent = useCallback(async (recordId: string, current: number) => {
     setBusy(`play-current-${recordId}`);
     try {
       const result = await updateGrossMarginMonitorPlayCurrent(recordId, current);
-      setLibrary(result.library);
+      applyLibrarySnapshot(result.library);
       notify({ tone: "success", message: "当前播放量已更新" });
     } catch (error) {
       notify({ tone: "error", message: error instanceof Error ? error.message : "更新当前播放量失败" });
@@ -414,13 +477,13 @@ function GrossMarginMonitorPageContent({
     } finally {
       setBusy("");
     }
-  }, [notify]);
+  }, [applyLibrarySnapshot, notify]);
 
   const handleUpdateMustFireCurrent = useCallback(async (recordId: string, current: number, revision: number) => {
     setBusy(`must-fire-${recordId}`);
     try {
       const result = await updateGrossMarginMonitorMustFireCurrent(recordId, current, revision);
-      setLibrary(result.library);
+      applyLibrarySnapshot(result.library);
       notify({ tone: "success", message: "必火已投金额已保存" });
     } catch (error) {
       notify({ tone: "error", message: error instanceof Error ? error.message : "保存必火金额失败" });
@@ -428,20 +491,20 @@ function GrossMarginMonitorPageContent({
     } finally {
       setBusy("");
     }
-  }, [notify]);
+  }, [applyLibrarySnapshot, notify]);
 
   const handleUpdateProject = useCallback(async (recordId: string, orderId: string | undefined, revision: number, projectName?: string) => {
     setBusy(`project-${recordId}`);
     try {
       const result = await updateGrossMarginMonitorProject(recordId, orderId, revision, projectName);
-      setLibrary(result.library);
+      applyLibrarySnapshot(result.library);
       notify({ tone: "success", message: "维护项目已保存" });
       return true;
     } catch (error) {
       notify({ tone: "error", message: error instanceof Error ? error.message : "保存维护项目失败，请重试" });
       return false;
     } finally { setBusy(""); }
-  }, [notify]);
+  }, [applyLibrarySnapshot, notify]);
 
   useEffect(() => {
     if (projects.error) notify({ tone: "error", message: projects.error });
@@ -456,6 +519,13 @@ function GrossMarginMonitorPageContent({
     }
   }, [notify]);
 
+  const isRefreshingAll = busy === "refresh-all" || activeJobs.length > 0;
+  const activeRefreshStatusText = isRefreshingAll
+    ? (trackedRefreshJob && ["queued", "running"].includes(trackedRefreshJob.status) && trackedRefreshJob.progress > 0
+      ? `刷新中 ${trackedRefreshJob.progress}%`
+      : "刷新中…")
+    : "";
+
   return (
     <div className="page gross-margin-page gross-monitor-page">
       <h1 className="sr-only">数据监控</h1>
@@ -464,11 +534,49 @@ function GrossMarginMonitorPageContent({
           <span className="gross-monitor-count">
             <strong>{sortedRecords.length}</strong>{hasActiveFilters ? `/${records.length}` : ""}条
           </span>
-          {overview.highGapCount > 0 ? (
-            <span className="stat-pill gross-monitor-stat danger"><AlertTriangle aria-hidden="true" size={12} />高缺口 <strong>{overview.highGapCount}</strong></span>
+          {overview.unmetCount > 0 || riskFilter === "gap" ? (
+            <button
+              aria-pressed={riskFilter === "gap"}
+              className={`stat-pill gross-monitor-stat gross-monitor-stat-btn neutral${riskFilter === "gap" ? " is-active" : ""}`}
+              onClick={() => updateFilters({ risk: riskFilter === "gap" ? "" : "gap" })}
+              title={riskFilter === "gap" ? "点击取消待补量筛选" : "只看仍有缺口（未全部达标）的记录"}
+              type="button"
+            >
+              待补量 <strong>{overview.unmetCount}</strong>
+            </button>
           ) : null}
-          {overview.refreshIssueCount > 0 ? (
-            <span className="stat-pill gross-monitor-stat warning"><AlertTriangle aria-hidden="true" size={12} />异常 <strong>{overview.refreshIssueCount}</strong></span>
+          {overview.highGapCount > 0 || riskFilter === "danger" ? (
+            <button
+              aria-pressed={riskFilter === "danger"}
+              className={`stat-pill gross-monitor-stat gross-monitor-stat-btn danger${riskFilter === "danger" ? " is-active" : ""}`}
+              onClick={() => updateFilters({ risk: riskFilter === "danger" ? "" : "danger" })}
+              title={riskFilter === "danger" ? "点击取消高缺口筛选" : "只看高缺口记录"}
+              type="button"
+            >
+              <AlertTriangle aria-hidden="true" size={12} />高缺口 <strong>{overview.highGapCount}</strong>
+            </button>
+          ) : null}
+          {overview.refreshIssueCount > 0 || riskFilter === "issue" ? (
+            <button
+              aria-pressed={riskFilter === "issue"}
+              className={`stat-pill gross-monitor-stat gross-monitor-stat-btn warning${riskFilter === "issue" ? " is-active" : ""}`}
+              onClick={() => updateFilters({ risk: riskFilter === "issue" ? "" : "issue" })}
+              title={riskFilter === "issue" ? "点击取消异常筛选" : "只看刷新失败或部分刷新的记录"}
+              type="button"
+            >
+              <AlertTriangle aria-hidden="true" size={12} />异常 <strong>{overview.refreshIssueCount}</strong>
+            </button>
+          ) : null}
+          {isRefreshingAll ? (
+            <span className="gross-monitor-updated-at is-live" role="status" aria-live="polite">
+              <RefreshCw aria-hidden="true" className="gross-monitor-spin" size={12} />
+              {activeRefreshStatusText}
+            </span>
+          ) : overview.latestRefreshedAt ? (
+            <span className="gross-monitor-updated-at" title={`最近刷新：${formatDateTime(overview.latestRefreshedAt)}`}>
+              <Clock3 aria-hidden="true" size={12} />
+              {formatRefreshAge(overview.latestRefreshedAt, now)}
+            </span>
           ) : null}
         </div>
         <div className="gross-monitor-toolbar">
@@ -501,35 +609,41 @@ function GrossMarginMonitorPageContent({
                   {accountOptions.map(account => <option key={account.value} value={account.value}>{account.label}</option>)}
                 </WorkbenchSelect>
               </label>
-              <label className="gross-monitor-filter-control gross-monitor-project-control">
-                <span className="sr-only">项目</span>
-                <WorkbenchSelect
-                  aria-label="按项目筛选"
-                  className="gross-monitor-inline-select gross-monitor-project-select"
-                  id="gross-monitor-project-filter"
-                  onValueChange={(value) => updateFilters({ project: value === "all" ? "" : value })}
-                  value={projectFilter}
-                >
-                  <option value="all">全部项目</option>
-                  {monitorProjects.map((project) => (
-                    <option key={project.id} value={project.id}>
-                      {project.name}（{project.count}）
-                    </option>
-                  ))}
-                </WorkbenchSelect>
-              </label>
+              {showProjectFilter ? (
+                <label className="gross-monitor-filter-control gross-monitor-project-control">
+                  <span className="sr-only">项目</span>
+                  <WorkbenchSelect
+                    aria-label="按项目筛选"
+                    className="gross-monitor-inline-select gross-monitor-project-select"
+                    id="gross-monitor-project-filter"
+                    onValueChange={(value) => updateFilters({ project: value === "all" ? "" : value })}
+                    value={projectFilter}
+                  >
+                    <option value="all">全部项目</option>
+                    {monitorProjects.map((project) => (
+                      <option key={project.id} value={project.id}>
+                        {project.name}（{project.count}）
+                      </option>
+                    ))}
+                  </WorkbenchSelect>
+                </label>
+              ) : null}
             </span>
             <MonitorDateFilter from={dateFromFilter} to={dateToFilter} onChange={(from, to) => updateFilters({ from, to })} />
-            <button
-              className={`btn compact ${sortByAccount ? "secondary" : "ghost"}`}
-              aria-pressed={sortByAccount}
-              title={sortByAccount ? "点击恢复按发布时间排序" : "按账号名称排序，同账号内最新视频在前"}
-              onClick={() => updateFilters({ sort: sortByAccount ? "" : "account" })}
-              type="button"
-            >
-              <ArrowDownAZ aria-hidden="true" size={15} />
-              按账号排序
-            </button>
+            <label className="gross-monitor-filter-control">
+              <span className="sr-only">排序方式</span>
+              <WorkbenchSelect
+                aria-label="排序方式"
+                className="gross-monitor-inline-select gross-monitor-sort-select"
+                id="gross-monitor-sort-select"
+                onValueChange={(value) => updateFilters({ sort: value === "recent" ? "" : value })}
+                value={sortMode}
+              >
+                <option value="recent">最新优先</option>
+                <option value="gap">缺口最高</option>
+                <option value="account">按账号排序</option>
+              </WorkbenchSelect>
+            </label>
             {hasActiveFilters ? (
               <button
                 className="btn subtle compact"
@@ -539,7 +653,7 @@ function GrossMarginMonitorPageContent({
                     searchSyncTimerRef.current = null;
                   }
                   setAccountFilter("");
-                  updateFilters({ q: "", account: "", project: "", from: "", to: "" });
+                  updateFilters({ q: "", account: "", project: "", from: "", to: "", risk: "" });
                 }}
                 type="button"
               >
@@ -548,10 +662,32 @@ function GrossMarginMonitorPageContent({
             ) : null}
           </div>
           <div className="button-row gross-monitor-primary-action">
+            <div className="gross-monitor-view-switch" role="group" aria-label="展示视图">
+              <button
+                aria-label="卡片视图"
+                aria-pressed={viewMode === "cards"}
+                className={`btn compact gross-monitor-view-btn${viewMode === "cards" ? " is-active" : ""}`}
+                onClick={() => updateFilters({ view: "" })}
+                title="卡片视图"
+                type="button"
+              >
+                <LayoutGrid aria-hidden="true" size={14} />
+              </button>
+              <button
+                aria-label="列表视图"
+                aria-pressed={viewMode === "table"}
+                className={`btn compact gross-monitor-view-btn${viewMode === "table" ? " is-active" : ""}`}
+                onClick={() => updateFilters({ view: "table" })}
+                title="紧凑列表视图（桌面端）"
+                type="button"
+              >
+                <List aria-hidden="true" size={14} />
+              </button>
+            </div>
             <button className="btn compact" type="button" disabled={Boolean(busy) || activeJobs.length > 0} onClick={() => void handleSyncMustFire()} title="手动同步必火投放金额，平时使用成功缓存">同步必火</button>
-            <button className="btn primary compact" title="自动每小时抓取；点击立即刷新当前范围" aria-label={hasActiveFilters ? "立即刷新筛选记录" : "立即刷新全部记录"} disabled={busy === "refresh-all" || !sortedRecords.length} onClick={() => void handleRefreshAll()} type="button">
-              <RefreshCw aria-hidden="true" size={15} />
-              {busy === "refresh-all" ? "刷新中" : "刷新"}
+            <button className="btn primary compact" aria-busy={isRefreshingAll} title="自动每小时抓取；点击立即刷新当前范围" aria-label={hasActiveFilters ? "立即刷新筛选记录" : "立即刷新全部记录"} disabled={isRefreshingAll || !sortedRecords.length} onClick={() => void handleRefreshAll()} type="button">
+              <RefreshCw aria-hidden="true" className={isRefreshingAll ? "gross-monitor-spin" : undefined} size={15} />
+              {isRefreshingAll ? "刷新中" : "刷新"}
             </button>
           </div>
         </div>
@@ -560,36 +696,52 @@ function GrossMarginMonitorPageContent({
       <section className="gross-monitor-board">
         {loading ? (
           <div className="gross-monitor-empty">
-            <RefreshCw aria-hidden="true" size={18} />
+            <RefreshCw aria-hidden="true" className="gross-monitor-spin" size={18} />
             <p>正在读取监控记录。</p>
           </div>
         ) : hasActiveFilters && !sortedRecords.length ? (
           <div className="gross-monitor-empty">
-            <p>没有符合当前筛选条件的监控记录，请调整账号、链接、项目或日期范围。</p>
+            <p>没有符合当前筛选条件的监控记录，请调整账号、链接、项目、风险或日期范围。</p>
           </div>
         ) : records.length ? (
-          <div className="gross-monitor-card-grid" ref={cardGridRef}>
-            {sortedRecords.map((record) => {
-              const orderKey = `${record.platform}:${normalizeGrossMarginAccountName(record.accountName)}`;
-              const cardBusy = busy === "refresh-all" || busy === `refresh-${record.id}` || busy === `delete-${record.id}` ? busy : "";
-              return (
-                <MonitorCard
-                  busy={cardBusy}
-                  key={record.id}
-                  record={record}
-                  projectOrders={projectOrdersByAccount.get(orderKey) || EMPTY_PROJECT_ORDERS}
-                  onUpdateProject={handleUpdateProject}
+          <>
+            {viewMode === "table" ? (
+              <div className="gross-monitor-desktop-table">
+                <MonitorTable
+                  busy={busy}
+                  normalizeAccount={normalizeGrossMarginAccountName}
                   now={now}
-                  onDelete={setDeleteTarget}
                   onCopy={handleCopyDifference}
+                  onDelete={setDeleteTarget}
                   onRefresh={handleRefreshOne}
-                  onUpdateMustFireCurrent={handleUpdateMustFireCurrent}
-                  onUpdatePlayCurrent={handleUpdatePlayCurrent}
-                  onUpdatePlayTarget={handleUpdatePlayTarget}
+                  projectOrdersByAccount={projectOrdersByAccount}
+                  records={sortedRecords}
                 />
-              );
-            })}
-          </div>
+              </div>
+            ) : null}
+            <div className={`gross-monitor-card-grid${viewMode === "table" ? " is-mobile-fallback" : ""}`}>
+              {sortedRecords.map((record) => {
+                const orderKey = `${record.platform}:${normalizeGrossMarginAccountName(record.accountName)}`;
+                const cardBusy = busy === "refresh-all" || busy === `refresh-${record.id}` || busy === `delete-${record.id}` ? busy : "";
+                return (
+                  <MonitorCard
+                    busy={cardBusy}
+                    key={record.id}
+                    record={record}
+                    projectOrders={projectOrdersByAccount.get(orderKey) || EMPTY_PROJECT_ORDERS}
+                    onUpdateProject={handleUpdateProject}
+                    now={now}
+                    onDelete={setDeleteTarget}
+                    onCopy={handleCopyDifference}
+                    onRefresh={handleRefreshOne}
+                    onUpdateMustFireCurrent={handleUpdateMustFireCurrent}
+                    onUpdatePlayCurrent={handleUpdatePlayCurrent}
+                    onUpdatePlayTarget={handleUpdatePlayTarget}
+                  />
+                );
+              })}
+            </div>
+          </>
         ) : (
           <div className="gross-monitor-empty">
             <p>还没有监控记录。先在数据维护里导出文案，系统会自动保存维护目标。</p>
@@ -623,6 +775,15 @@ function GrossMarginMonitorFallback() {
 }
 
 const EMPTY_PROJECT_ORDERS: GrossMarginProjectOrder[] = [];
+
+function parseRiskFilter(value: string | null): "all" | "gap" | "danger" | "issue" {
+  if (value === "gap" || value === "danger" || value === "issue") return value;
+  return "all";
+}
+
+function parseViewMode(value: string | null): "cards" | "table" {
+  return value === "table" ? "table" : "cards";
+}
 
 function parseDateFilter(value: string | null) {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";

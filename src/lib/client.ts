@@ -517,7 +517,7 @@ export function getGrossMarginLibrary(options: { fresh?: boolean; revalidate?: b
         rememberGrossMarginLibrary(library, false);
         return library;
       }
-      return grossMarginLibraryCache ?? getGrossMarginLibrary();
+      return grossMarginLibraryCache ?? getGrossMarginLibrary({ revalidate: options.revalidate });
     })
     .finally(() => {
       if (grossMarginLibraryRequest === request) grossMarginLibraryRequest = null;
@@ -547,10 +547,9 @@ export function invalidateGrossMarginLibraryCache() {
   grossMarginProjectSourceCache.invalidate();
 }
 
-export function refreshGrossMarginLibraryCache() {
-  if (grossMarginLibraryRequest) return grossMarginLibraryRequest;
+export function refreshGrossMarginLibraryCache(options: { cachedAccountsOnly?: boolean } = {}) {
   invalidateGrossMarginLibraryCache();
-  return getGrossMarginLibrary();
+  return getGrossMarginLibrary({ revalidate: options.cachedAccountsOnly ?? true });
 }
 
 export function getCachedGrossMarginProjectSource() {

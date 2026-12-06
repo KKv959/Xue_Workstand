@@ -51,6 +51,7 @@ import {
   getOverallGapTone,
   getPlayActivity,
   isBlueLinkFetchWarning,
+  isMetricMet,
   parseMetricInput
 } from "../_lib/monitor-format";
 
@@ -205,6 +206,15 @@ export const MonitorCard = memo(function MonitorCard({
               {record.platform !== "bilibili" ? <UserRound aria-hidden="true" size={13} /> : null}
               <span className="gross-monitor-account-name">{getGrossMarginAccountDisplayName(record.accountName) || "未命名账号"}</span>
               <em className="gross-monitor-publish-date">{formatMonthDay(record.publishedAt)}</em>
+              <button
+                aria-label="复制差额"
+                className="btn compact gross-monitor-quick-btn"
+                onClick={() => void onCopy(record)}
+                title="复制差额文案"
+                type="button"
+              >
+                <Copy aria-hidden="true" size={12} />
+              </button>
               <MenuTrigger>
                 <Button className="btn compact gross-monitor-action-trigger" aria-label="监控操作">操作<ChevronDown aria-hidden="true" size={12} /></Button>
                 <Popover className="workbench-select-popover gross-monitor-action-popover" placement="bottom end" offset={4}>
@@ -263,18 +273,19 @@ export const MonitorCard = memo(function MonitorCard({
           const hasVisibleDelta = refreshDelta !== null && refreshDelta !== 0;
           const deltaTone = refreshDelta === null ? "" : refreshDelta > 0 ? "positive" : refreshDelta < 0 ? "negative" : "neutral";
           const deltaLabel = hasVisibleDelta ? `，本次刷新 ${formatMetricRefreshDelta(refreshDelta, metric.service, record.platform)}` : "";
+          const met = isMetricMet(metric);
 
           return (
             <span
               aria-label={`${getMetricLabel(metric)}，目标 ${formatMetric(metric.target, record.platform)}，当前 ${formatMetricCurrentValue(metric, record.platform)}，缺口比例 ${formatMetricPercent(metric)}${deltaLabel}`}
-              className={`gross-monitor-metric-cell ${metric.highRisk ? "danger" : ""}`}
+              className={`gross-monitor-metric-cell ${metric.highRisk ? "danger" : met ? "met" : ""}`}
               key={metric.service}
               title={`${getMetricLabel(metric)} | 目标 ${formatMetric(metric.target, record.platform)} | 当前 ${formatMetricCurrentValue(metric, record.platform)} | ${formatMetricPercent(metric)}${hasVisibleDelta ? ` | 本次刷新 ${formatMetricRefreshDelta(refreshDelta, metric.service, record.platform)}` : ""}`}
             >
               <span className="gross-monitor-metric-cell-head">
                 {renderMetricIcon(metric.service)}
                 <strong>{getMetricLabel(metric)}</strong>
-                <b className={metric.highRisk ? "risk-text" : ""}>{formatMetricPercent(metric)}</b>
+                <b className={metric.highRisk ? "risk-text" : met ? "met-text" : ""}>{formatMetricPercent(metric)}</b>
               </span>
               <span className="gross-monitor-metric-bar" aria-hidden="true">
                 <span style={{ transform: `scaleX(${getMetricProgress(metric) / 100})` }} />
