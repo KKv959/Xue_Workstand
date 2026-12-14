@@ -7,7 +7,7 @@ import {
   getDouyinRelatedTopicComments
 } from "./opencli";
 import { containsPlatformUserMention } from "./opencli-normalizers";
-import { readEngagementCache, writeEngagementCache } from "./storage";
+import { readEngagementCache, withEngagementCacheLock, writeEngagementCache } from "./storage";
 import { engagementResearchCacheSchema } from "./storage/schemas";
 import type { Platform, EngagementResearchReview } from "./types";
 import { nowIso, shortHash } from "./utils";
@@ -197,6 +197,17 @@ export async function buildEngagementCommentResearch(
     keyFacts: brief.keyFacts,
     excludedVideoIds: uniqueText(options.excludedVideoIds || []).sort()
   })}`);
+  return withEngagementCacheLock("research", cacheKey, () =>
+    buildEngagementCommentResearchUnlocked(cacheKey, brief, options)
+  );
+}
+
+async function buildEngagementCommentResearchUnlocked(
+  cacheKey: string,
+  brief: EngagementResearchBrief,
+  options: { platform?: Platform; excludedVideoIds?: string[]; signal?: AbortSignal; onProgress?: ResearchProgress }
+): Promise<EngagementCommentResearch> {
+  throwIfAborted(options.signal);
   const cached = await readEngagementCache<{
     engineVersion: string;
     cachedAt: string;
@@ -510,7 +521,11 @@ function isUsableResearchCache(cached: {
   if (!cached || cached.engineVersion !== ENGAGEMENT_RESEARCH_VERSION || !cached.research?.relatedCommentCount) return false;
   const age = Date.now() - Date.parse(cached.cachedAt);
   if (!Number.isFinite(age) || age < 0) return false;
-  const ttl = cached.research.summaryError ? PARTIAL_RESEARCH_CACHE_TTL_MS : RESEARCH_CACHE_TTL_MS;
+  const hasHardFailure = Boolean(
+    cached.research.sourceStats?.some((source) => source.status === "failed")
+    || (cached.research.relatedCommentCount < 200 && cached.research.summaryError)
+  );
+  const ttl = hasHardFailure ? PARTIAL_RESEARCH_CACHE_TTL_MS : RESEARCH_CACHE_TTL_MS;
   return age <= ttl;
 }
 

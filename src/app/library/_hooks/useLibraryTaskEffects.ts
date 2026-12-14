@@ -112,7 +112,7 @@ export function useLibraryTaskEffects({
     if (accountStyleJob.status === "completed") {
       const result = accountStyleJob.result as StyleGenerationResponse | undefined;
       if (result?.style) {
-        invalidateAccountDetail();
+        invalidateAccountDetail(selectedAccount?.platform, selectedAccount?.id);
         setStyleDraft(result.style);
         setAccountDetail((current) => current ? { ...current, style: result.style } : current);
       }
@@ -140,7 +140,7 @@ export function useLibraryTaskEffects({
       setStyleStage("已停止");
       setMessage("已停止账号风格卡生成。");
     }
-  }, [accountStyleJob, setAccountDetail, setMessage, setStyleDraft]);
+  }, [accountStyleJob, selectedAccount?.id, selectedAccount?.platform, setAccountDetail, setMessage, setStyleDraft]);
 
   useEffect(() => {
     if (!transcribeJob) return;
@@ -200,7 +200,7 @@ export function useLibraryTaskEffects({
       const result = batchJob.result as BatchTranscribeResult | undefined;
       invalidateTranscript();
       if (result?.style) {
-        invalidateAccountDetail();
+        invalidateAccountDetail(selectedAccount?.platform, selectedAccount?.id);
         setStyleDraft(result.style);
         setAccountDetail((current) => current ? { ...current, style: result.style } : current);
       }

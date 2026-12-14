@@ -311,8 +311,10 @@ function LibraryPageContent() {
     if (refreshBusy) return;
     setRefreshBusy(true);
     try {
-      await refresh();
-      if (selectedAccount) await reloadSelectedAccountDetail({ force: true });
+      await Promise.all([
+        refresh(),
+        selectedAccount ? reloadSelectedAccountDetail({ force: true }) : Promise.resolve()
+      ]);
       setMessage("账号库已刷新。", "success");
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "刷新账号库失败", "error");
@@ -387,13 +389,48 @@ function LibraryPageContent() {
       const result = job.result as CollectResult;
       setLastCollect(result);
       setMessage(formatCollectMessage(result, activeTimeLabel, collectOrder), "success");
-      void refresh()
-        .then(() => reloadSelectedAccountDetail({ force: true }))
-        .catch(() => undefined);
+      void Promise.all([refresh(), reloadSelectedAccountDetail({ force: true })]).catch(() => undefined);
       return;
     }
     setMessage(job.error || job.message || "采集任务未完成。", "error");
   }, [activeCollectJobId, activeJobs, activeTimeLabel, collectOrder, recentJobs, refresh, reloadSelectedAccountDetail, setBusy, setMessage]);
+
+  const handleSelectAccount = useCallback((accountId: string) => {
+    selectAccount(accountId, "videos");
+  }, [selectAccount]);
+
+  const handleToggleCollectPanel = useCallback(() => {
+    setAccountManageMode(false);
+    setSelectedAccountIds([]);
+    setVideoManageMode(false);
+    setSelectedVideoIds([]);
+    setCollectPanelOpen((current) => !current);
+  }, [setAccountManageMode, setSelectedAccountIds, setSelectedVideoIds, setVideoManageMode]);
+
+  const handleToggleAccountManage = useCallback(() => {
+    setCollectPanelOpen(false);
+    setVideoManageMode(false);
+    setSelectedVideoIds([]);
+    toggleAccountManage();
+  }, [setSelectedVideoIds, setVideoManageMode, toggleAccountManage]);
+
+  const handleSelectVideo = useCallback((videoId: string) => {
+    selectVideo(videoId, "detail");
+  }, [selectVideo]);
+
+  const handleToggleVideoManage = useCallback(() => {
+    setAccountManageMode(false);
+    setSelectedAccountIds([]);
+    toggleVideoManage();
+  }, [setAccountManageMode, setSelectedAccountIds, toggleVideoManage]);
+
+  const handleBatchTranscribeClick = useCallback(() => {
+    void handleBatchTranscribe();
+  }, [handleBatchTranscribe]);
+
+  const handleGenerateBatchStyleClick = useCallback(() => {
+    void handleBatchTranscribe({ updateStyle: true });
+  }, [handleBatchTranscribe]);
 
   const handleToggleAllAccounts = useCallback(() => {
     const visibleIds = filteredAccounts.map((account) => account.id);
@@ -541,22 +578,9 @@ function LibraryPageContent() {
           onAccountFilterChange={setAccountFilter}
           onClearFilters={clearAccountFilters}
           onRequestDeleteAccounts={requestDeleteAccounts}
-          onSelectAccount={(accountId) => {
-            selectAccount(accountId, "videos");
-          }}
-          onToggleCollectPanel={() => {
-            setAccountManageMode(false);
-            setSelectedAccountIds([]);
-            setVideoManageMode(false);
-            setSelectedVideoIds([]);
-            setCollectPanelOpen((current) => !current);
-          }}
-          onToggleAccountManage={() => {
-            setCollectPanelOpen(false);
-            setVideoManageMode(false);
-            setSelectedVideoIds([]);
-            toggleAccountManage();
-          }}
+          onSelectAccount={handleSelectAccount}
+          onToggleCollectPanel={handleToggleCollectPanel}
+          onToggleAccountManage={handleToggleAccountManage}
           onToggleAllAccounts={handleToggleAllAccounts}
           onToggleManagedAccount={toggleManagedAccount}
         />
@@ -605,16 +629,10 @@ function LibraryPageContent() {
           onBatchTranscribeSelected={handleBatchTranscribeSelected}
           onExportSelected={handleExportSelected}
           onRequestDeleteVideos={requestDeleteVideos}
-          onSelectVideo={(videoId) => {
-            selectVideo(videoId, "detail");
-          }}
+          onSelectVideo={handleSelectVideo}
           onSortModeChange={changeSortMode}
           onToggleAllVideos={handleToggleAllVideos}
-          onToggleVideoManage={() => {
-            setAccountManageMode(false);
-            setSelectedAccountIds([]);
-            toggleVideoManage();
-          }}
+          onToggleVideoManage={handleToggleVideoManage}
           onVideoFilterChange={setVideoFilter}
           onVideoStatusFilterChange={setVideoStatusFilter}
         />
@@ -635,9 +653,9 @@ function LibraryPageContent() {
           transcriptPreview={transcriptPreview}
           transcribeProgress={transcribeProgress}
           transcribeStage={transcribeStage}
-          onBatchTranscribe={() => void handleBatchTranscribe()}
+          onBatchTranscribe={handleBatchTranscribeClick}
           onExportTranscripts={handleExportTranscripts}
-          onGenerateBatchStyle={() => void handleBatchTranscribe({ updateStyle: true })}
+          onGenerateBatchStyle={handleGenerateBatchStyleClick}
           onGenerateStyle={handleGenerateStyle}
           onOpenStyleModal={openStyleModal}
           onOpenTranscriptModal={openTranscriptModal}

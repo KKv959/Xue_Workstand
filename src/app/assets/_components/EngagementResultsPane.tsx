@@ -1,5 +1,6 @@
 "use client";
 
+import { memo, useMemo } from "react";
 import { EngagementResearchDetails } from "./EngagementResearchDetails";
 import { Download } from "lucide-react";
 import { AssetTextList } from "./AssetTextList";
@@ -18,7 +19,7 @@ type EngagementResultsPaneProps = {
   onPublishAssetText: (kind: "comments" | "danmaku", items: string[], emptyMessage: string) => void;
 };
 
-export function EngagementResultsPane({
+export const EngagementResultsPane = memo(function EngagementResultsPane({
   busy,
   isGenerating,
   includeDanmaku,
@@ -28,30 +29,47 @@ export function EngagementResultsPane({
   onExportWord,
   onPublishAssetText
 }: EngagementResultsPaneProps) {
-  const activeComments = previewComments.length ? previewComments : resultRecord?.comments?.items || [];
-  const activeDanmaku = resultRecord?.danmaku?.items || [];
-  const danmakuTexts = activeDanmaku.map((item) => typeof item.timeSec === "number"
-    ? `${formatTime(item.timeSec)}\t${item.text}` : item.text);
+  const activeComments = useMemo(
+    () => (previewComments.length ? previewComments : resultRecord?.comments?.items || []),
+    [previewComments, resultRecord?.comments?.items]
+  );
+  const activeDanmaku = useMemo(
+    () => resultRecord?.danmaku?.items || [],
+    [resultRecord?.danmaku?.items]
+  );
+  const danmakuTexts = useMemo(
+    () => activeDanmaku.map((item) => (typeof item.timeSec === "number" ? `${formatTime(item.timeSec)}\t${item.text}` : item.text)),
+    [activeDanmaku]
+  );
   const diagnostics = resultRecord?.comments?.diagnostics;
   const generation = diagnostics?.generation;
   const sourceBrief = diagnostics?.sourceBrief;
   const entityGuard = diagnostics?.entityGuard;
   const relatedResearch = diagnostics?.relatedResearch;
-  const quarantineDetails = (relatedResearch?.quarantinedSources || [])
-    .map((source) => `${source.videoTitle || source.videoId}：${source.reasons.join("；")}`)
-    .join("\n");
+  const quarantineDetails = useMemo(
+    () => (relatedResearch?.quarantinedSources || [])
+      .map((source) => `${source.videoTitle || source.videoId}：${source.reasons.join("；")}`)
+      .join("\n"),
+    [relatedResearch?.quarantinedSources]
+  );
   const requestedCommentCount = resultRecord?.comments?.requestedCount || resultRecord?.options.commentCount || 0;
   const actualCommentCount = resultRecord?.comments?.items.length || 0;
   const missingCommentCount = Math.max(requestedCommentCount - actualCommentCount, 0);
   const requestedDanmakuCount = resultRecord?.danmaku?.requestedCount || (resultRecord?.options.includeDanmaku ? resultRecord.options.danmakuCount : 0);
   const actualDanmakuCount = resultRecord?.danmaku?.items.length || 0;
   const missingDanmakuCount = Math.max(requestedDanmakuCount - actualDanmakuCount, 0);
-  const reusableCommentKeys = new Set((relatedResearch?.reusableComments || []).map(commentDisplayKey));
-  const commentOrigins = activeComments.map((item) => {
-    if (item.origin) return item.origin;
-    if (!relatedResearch) return undefined;
-    return reusableCommentKeys.has(commentDisplayKey(item.text)) ? "reused_hot_comment" as const : "ai_generated" as const;
-  });
+  const reusableCommentKeys = useMemo(
+    () => new Set((relatedResearch?.reusableComments || []).map(commentDisplayKey)),
+    [relatedResearch?.reusableComments]
+  );
+  const commentOrigins = useMemo(
+    () => activeComments.map((item) => {
+      if (item.origin) return item.origin;
+      if (!relatedResearch) return undefined;
+      return reusableCommentKeys.has(commentDisplayKey(item.text)) ? "reused_hot_comment" as const : "ai_generated" as const;
+    }),
+    [activeComments, relatedResearch, reusableCommentKeys]
+  );
 
   return (
     <section className="engagement-result-pane">
@@ -160,7 +178,7 @@ export function EngagementResultsPane({
       </div>
     </section>
   );
-}
+});
 
 function commentDisplayKey(value: string) {
   return value

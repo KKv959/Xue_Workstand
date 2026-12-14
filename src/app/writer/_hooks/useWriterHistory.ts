@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState, type MutableRefObject } from "react";
 import { useRouter } from "next/navigation";
 import { useFeedback } from "@/components/FeedbackProvider";
+import { invalidateLibraryOverviewCache } from "@/components/LibraryProvider";
 import { deleteDrafts, draftSummaryFromDraft, getCachedDrafts, getWriterHistoryDraft, getDrafts, renameDraft } from "@/lib/client";
 import { buildWriterDraftHref } from "@/lib/draft-links";
 import type { Draft, DraftSummary } from "@/lib/types";
@@ -44,7 +45,7 @@ export function useWriterHistory(setNotice: (message: string) => void) {
   return { historyDrafts, historyLoading, handleDraftSaved, setDraftSummaries };
 }
 
-export function useWriterHistoryActions({ historyDrafts, setDraftSummaries, lastDraftId, loadedDraftParamRef, applyLoadedDraft, onClearCurrent, setNotice, refresh }: {
+export function useWriterHistoryActions({ historyDrafts, setDraftSummaries, lastDraftId, loadedDraftParamRef, applyLoadedDraft, onClearCurrent, setNotice }: {
   historyDrafts: DraftSummary[];
   setDraftSummaries: React.Dispatch<React.SetStateAction<DraftSummary[] | null>>;
   lastDraftId: string;
@@ -52,7 +53,7 @@ export function useWriterHistoryActions({ historyDrafts, setDraftSummaries, last
   applyLoadedDraft: (draft: Draft, batch?: Draft[]) => void;
   onClearCurrent: () => void;
   setNotice: (message: string) => void;
-  refresh: () => Promise<void>;
+  refresh?: () => Promise<void>;
 }) {
   const router = useRouter();
   const { notify } = useFeedback();
@@ -89,8 +90,7 @@ export function useWriterHistoryActions({ historyDrafts, setDraftSummaries, last
         }
 
         notify({ tone: "success", message: "草稿已删除。" });
-        // LibraryProvider 已展示刷新失败；历史变更本身已成功。
-        void refresh().catch(() => undefined);
+        invalidateLibraryOverviewCache();
       } catch (error) {
         const message = error instanceof Error ? error.message : "删除草稿失败";
         notify({ tone: "error", message });
@@ -104,7 +104,6 @@ export function useWriterHistoryActions({ historyDrafts, setDraftSummaries, last
       historyDrafts,
       lastDraftId,
       notify,
-      refresh,
     ]
   );
 
@@ -128,8 +127,7 @@ export function useWriterHistoryActions({ historyDrafts, setDraftSummaries, last
         }
 
         notify({ tone: "success", message: `已删除 ${draftIds.length} 条草稿。` });
-        // LibraryProvider 已展示刷新失败；历史变更本身已成功。
-        void refresh().catch(() => undefined);
+        invalidateLibraryOverviewCache();
       } catch (error) {
         const message = error instanceof Error ? error.message : "批量删除草稿失败";
         notify({ tone: "error", message });
@@ -143,7 +141,6 @@ export function useWriterHistoryActions({ historyDrafts, setDraftSummaries, last
       historyDrafts,
       lastDraftId,
       notify,
-      refresh,
     ]
   );
 
@@ -153,15 +150,14 @@ export function useWriterHistoryActions({ historyDrafts, setDraftSummaries, last
         const updatedDraft = await renameDraft({ draftId: draft.id, title });
         setDraftSummaries((current) => mergeDraftSummaryLists(current || [], [draftSummaryFromDraft(updatedDraft)]));
         notify({ tone: "success", message: "草稿名称已更新。" });
-        // LibraryProvider 已展示刷新失败；历史变更本身已成功。
-        void refresh().catch(() => undefined);
+        invalidateLibraryOverviewCache();
       } catch (error) {
         const message = error instanceof Error ? error.message : "更新草稿名称失败";
         notify({ tone: "error", message });
         throw error;
       }
     },
-    [notify, refresh, setDraftSummaries]
+    [notify, setDraftSummaries]
   );
 
   return { handleSelectHistoryDraft, handleDeleteHistoryDraft, handleDeleteHistoryDrafts, handleRenameHistoryDraft };

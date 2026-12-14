@@ -37,13 +37,23 @@ type HotlistVideoCacheEntry = {
   videos: Video[];
 };
 
+type HotlistAccountCacheEntry = {
+  mtimeMs: number;
+  size: number;
+  account: Account;
+};
+
 const globalHotlistStorage = globalThis as typeof globalThis & {
   __styleWorkbenchHotlistVideoCache?: Map<string, HotlistVideoCacheEntry>;
+  __styleWorkbenchHotlistAccountCache?: Map<string, HotlistAccountCacheEntry>;
   __styleWorkbenchHotlistQueues?: Map<string, Promise<unknown>>;
 };
 
 const hotlistVideoCache = globalHotlistStorage.__styleWorkbenchHotlistVideoCache ?? new Map<string, HotlistVideoCacheEntry>();
 globalHotlistStorage.__styleWorkbenchHotlistVideoCache = hotlistVideoCache;
+
+const hotlistAccountCache = globalHotlistStorage.__styleWorkbenchHotlistAccountCache ?? new Map<string, HotlistAccountCacheEntry>();
+globalHotlistStorage.__styleWorkbenchHotlistAccountCache = hotlistAccountCache;
 
 const queues = globalHotlistStorage.__styleWorkbenchHotlistQueues ?? new Map<string, Promise<unknown>>();
 globalHotlistStorage.__styleWorkbenchHotlistQueues = queues;
@@ -130,7 +140,10 @@ export async function removeDouyinHotlistAccountRefs(accountIds: string[]) {
     await writeJsonFile(watchlistPath(), versionStoredRecord(next));
     for (const accountId of removed) {
       const slug = accountId.replace(/^douyin-hotlist:/, "");
-      if (slug) hotlistVideoCache.delete(hotlistVideosPath(slug));
+      if (slug) {
+        hotlistVideoCache.delete(hotlistVideosPath(slug));
+        hotlistAccountCache.delete(hotlistAccountJsonPath(slug));
+      }
     }
     return next;
   });
@@ -210,7 +223,7 @@ export async function resolveDouyinHotlistAccount(accountIdOrSlug: string) {
     throw new Error(`视频热榜包含旧版账号引用 ${accountIdOrSlug}，请显式迁移到独立热榜账号库；读取不会修改素材`);
   }
   const slug = normalizeDouyinHotlistAccountSlug(accountIdOrSlug);
-  return readHotlistRecord<Account>(hotlistAccountJsonPath(slug), "account");
+  return readHotlistAccountCached(hotlistAccountJsonPath(slug));
 }
 
 export async function findDouyinHotlistAccountByName(platform: Platform, name: string) {
@@ -264,8 +277,54 @@ export async function upsertDouyinHotlistAccount(input: {
     lastCollectedAt: input.lastCollectedAt ?? existing?.lastCollectedAt
   };
 
-  await writeJsonFile(hotlistAccountJsonPath(slug), versionStoredRecord(account));
+  const accountPath = hotlistAccountJsonPath(slug);
+  await writeJsonFile(accountPath, versionStoredRecord(account));
+  hotlistAccountCache.delete(accountPath);
   return account;
+}
+
+const MAX_HOTLIST_CACHE_ENTRIES = 300;
+
+function setBoundedCache<T>(cache: Map<string, T>, key: string, entry: T) {
+  if (cache.has(key)) cache.delete(key);
+  cache.set(key, entry);
+  while (cache.size > MAX_HOTLIST_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (!oldest) break;
+    cache.delete(oldest);
+  }
+}
+
+async function readHotlistAccountCached(target: string): Promise<Account | null> {
+  const initialStat = await fs.stat(target).catch(missingDirectory);
+  if (!initialStat) {
+    hotlistAccountCache.delete(target);
+    return null;
+  }
+  const cached = hotlistAccountCache.get(target);
+  if (cached && cached.mtimeMs === initialStat.mtimeMs && cached.size === initialStat.size) {
+    hotlistAccountCache.delete(target);
+    hotlistAccountCache.set(target, cached);
+    return cached.account;
+  }
+  const account = await readHotlistRecord<Account>(target, "account");
+  if (!account) {
+    hotlistAccountCache.delete(target);
+    return null;
+  }
+  const finalStat = await fs.stat(target).catch(missingDirectory);
+  if (finalStat && finalStat.mtimeMs === initialStat.mtimeMs && finalStat.size === initialStat.size) {
+    setBoundedCache(hotlistAccountCache, target, {
+      mtimeMs: initialStat.mtimeMs,
+      size: initialStat.size,
+      account
+    });
+  }
+  return account;
+}
+
+function setHotlistVideoCache(key: string, entry: HotlistVideoCacheEntry) {
+  setBoundedCache(hotlistVideoCache, key, entry);
 }
 
 export async function getDouyinHotlistAccountVideos(account: Account, options: { force?: boolean } = {}) {
@@ -273,7 +332,11 @@ export async function getDouyinHotlistAccountVideos(account: Account, options: {
   const initialStat = await fs.stat(videosPath).catch(missingDirectory);
   if (!initialStat) return [];
   const cached = hotlistVideoCache.get(videosPath);
-  if (!options.force && cached?.mtimeMs === initialStat.mtimeMs) return cached.videos;
+  if (!options.force && cached?.mtimeMs === initialStat.mtimeMs) {
+    hotlistVideoCache.delete(videosPath);
+    hotlistVideoCache.set(videosPath, cached);
+    return cached.videos;
+  }
 
   const files = await fs.readdir(videosPath);
   const videos = (
@@ -286,61 +349,62 @@ export async function getDouyinHotlistAccountVideos(account: Account, options: {
 
   const sorted = videos.sort((left, right) => right.hotScore - left.hotScore);
   const finalStat = await fs.stat(videosPath);
-  if (initialStat.mtimeMs === finalStat.mtimeMs) hotlistVideoCache.set(videosPath, { mtimeMs: initialStat.mtimeMs, videos: sorted });
+  if (initialStat.mtimeMs === finalStat.mtimeMs) setHotlistVideoCache(videosPath, { mtimeMs: initialStat.mtimeMs, videos: sorted });
   return sorted;
 }
 
 export async function saveDouyinHotlistVideos(account: Account, incoming: Video[]) {
-  await ensureDouyinHotlistAccountDirs(account.slug);
-  const averageViews =
-    incoming.reduce((sum, video) => sum + (video.stats.views || 0), 0) /
-      Math.max(incoming.filter((video) => video.stats.views > 0).length, 1) || 0;
-  const saved: Video[] = [];
-  let changedCount = 0;
+  return withMutationLock(queues, `videos:${account.slug}`, async () => {
+    await ensureDouyinHotlistAccountDirs(account.slug);
+    const averageViews =
+      incoming.reduce((sum, video) => sum + (video.stats.views || 0), 0) /
+        Math.max(incoming.filter((video) => video.stats.views > 0).length, 1) || 0;
+    let changedCount = 0;
 
-  for (const video of incoming) {
-    const id = safeSegment(video.id, shortHash(`${video.title}-${video.url}`));
-    const existing = await readHotlistRecord<Video>(hotlistVideoJsonPath(account.slug, id), "video");
-    const mergedStats = mergeVideoStats(existing, video);
-    const publishedAt = video.publishedAt || existing?.publishedAt;
-    const normalizedVideo = publishedAt === video.publishedAt ? video : { ...video, publishedAt };
-    const hotScore = calculateHotlistBaseScore({ ...video, stats: mergedStats });
-    if (hasMeaningfulVideoChange(existing, normalizedVideo, mergedStats)) changedCount += 1;
-    const updatedAt = nowIso();
-    const hotlistTrend = buildHotlistTrend(existing, hotScore, updatedAt);
-    const nextBase: Video = {
-      ...existing,
-      ...normalizedVideo,
-      id,
-      accountId: account.id,
-      platform: account.platform,
-      stats: mergedStats,
-      hotScore,
-      hotScoreVersion: HOTLIST_SCORE_VERSION,
-      relativeViewRate:
-        mergedStats.views > 0 && averageViews > 0 ? Number((mergedStats.views / averageViews).toFixed(2)) : 0,
-      transcriptStatus: existing?.transcriptStatus ?? video.transcriptStatus,
-      transcriptPath: existing?.transcriptPath ?? video.transcriptPath,
-      transcriptSource: existing?.transcriptSource ?? video.transcriptSource,
-      hotlistTrend,
-      hotlistSurge: undefined,
-      updatedAt
+    const saved = await mapWithConcurrency(incoming, 8, async (video) => {
+      const id = safeSegment(video.id, shortHash(`${video.title}-${video.url}`));
+      const existing = await readHotlistRecord<Video>(hotlistVideoJsonPath(account.slug, id), "video");
+      const mergedStats = mergeVideoStats(existing, video);
+      const publishedAt = video.publishedAt || existing?.publishedAt;
+      const normalizedVideo = publishedAt === video.publishedAt ? video : { ...video, publishedAt };
+      const hotScore = calculateHotlistBaseScore({ ...video, stats: mergedStats });
+      if (hasMeaningfulVideoChange(existing, normalizedVideo, mergedStats)) changedCount += 1;
+      const updatedAt = nowIso();
+      const hotlistTrend = buildHotlistTrend(existing, hotScore, updatedAt);
+      const nextBase: Video = {
+        ...existing,
+        ...normalizedVideo,
+        id,
+        accountId: account.id,
+        platform: account.platform,
+        stats: mergedStats,
+        hotScore,
+        hotScoreVersion: HOTLIST_SCORE_VERSION,
+        relativeViewRate:
+          mergedStats.views > 0 && averageViews > 0 ? Number((mergedStats.views / averageViews).toFixed(2)) : 0,
+        transcriptStatus: existing?.transcriptStatus ?? video.transcriptStatus,
+        transcriptPath: existing?.transcriptPath ?? video.transcriptPath,
+        transcriptSource: existing?.transcriptSource ?? video.transcriptSource,
+        hotlistTrend,
+        hotlistSurge: undefined,
+        updatedAt
+      };
+      const next: Video = {
+        ...nextBase,
+        hotlistSurge: resolveHotlistSurgeState(existing?.hotlistSurge, hotlistTrend, existing?.hotlistTrend, updatedAt, nextBase)
+      };
+
+      await writeJsonFile(hotlistVideoJsonPath(account.slug, id), versionStoredRecord(next));
+      return next;
+    });
+
+    hotlistVideoCache.delete(hotlistVideosPath(account.slug));
+    return {
+      videos: saved.sort((left, right) => right.hotScore - left.hotScore),
+      changedCount,
+      observedCount: incoming.length
     };
-    const next: Video = {
-      ...nextBase,
-      hotlistSurge: resolveHotlistSurgeState(existing?.hotlistSurge, hotlistTrend, existing?.hotlistTrend, updatedAt, nextBase)
-    };
-
-    await writeJsonFile(hotlistVideoJsonPath(account.slug, id), versionStoredRecord(next));
-    saved.push(next);
-  }
-
-  hotlistVideoCache.delete(hotlistVideosPath(account.slug));
-  return {
-    videos: saved.sort((left, right) => right.hotScore - left.hotScore),
-    changedCount,
-    observedCount: incoming.length
-  };
+  });
 }
 
 async function readDouyinHotlistAccountSlugs() {

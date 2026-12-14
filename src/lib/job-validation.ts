@@ -72,7 +72,7 @@ const batchTranscribeSchema = z.object({
 
 const engagementOptionsSchema = {
   includeComments: z.boolean().optional().default(true),
-  commentCount: z.number().int().min(1).max(200).optional().default(50),
+  commentCount: z.number().int().min(1).max(300).optional().default(50),
   includeDanmaku: z.boolean().optional().default(false),
   danmakuCount: z.number().int().min(1).max(300).optional().default(50),
   targetPlatform: z.enum(platforms).optional()

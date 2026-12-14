@@ -3,7 +3,7 @@ import { apiJson, parseJsonBody } from "@/lib/api-route";
 import { deleteDrafts, getDraftSummaries, resolveDraft, saveDraft, updateDraftTitle } from "@/lib/storage";
 import { platforms } from "@/lib/types";
 import { writerContextSchema } from "@/lib/writer-context";
-import { listJobs } from "@/lib/jobs";
+import { getJob, listJobSummaries } from "@/lib/jobs";
 import { savedBatchSessions, selectWriterBatchDrafts } from "@/lib/writer-history-batch";
 
 export const runtime = "nodejs";
@@ -116,8 +116,11 @@ export async function GET(request: Request) {
       if (params.get("includeBatch") !== "1") return { draft };
       let sessions: string[] = [];
       if (!draft.version?.batchId) {
-        for (const job of await listJobs()) {
-          if (job.kind !== "write-copy") continue;
+        const summaries = await listJobSummaries({ all: true });
+        for (const summary of summaries) {
+          if (summary.kind !== "write-copy" || !summary.hasResult) continue;
+          const job = await getJob(summary.id).catch(() => null);
+          if (!job) continue;
           sessions = savedBatchSessions(job.result, draft);
           if (sessions.length) break;
         }

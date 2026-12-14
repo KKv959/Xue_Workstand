@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { logPipelineEvent } from "./observability";
 
 type ApiResponseOptions = {
   fallbackMessage: string;
@@ -26,9 +27,19 @@ export async function apiJson<T>(
 }
 
 export function apiError(error: unknown, options: ApiResponseOptions) {
+  const status = getApiErrorStatus(error, options);
+  const message = options.formatError?.(error, options.fallbackMessage) ?? formatApiError(error, options.fallbackMessage);
+  if (status >= 500) {
+    logPipelineEvent("api.error", {
+      status,
+      fallbackMessage: options.fallbackMessage,
+      errorName: error instanceof Error ? error.name : typeof error,
+      errorMessage: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300)
+    });
+  }
   return NextResponse.json(
-    { error: options.formatError?.(error, options.fallbackMessage) ?? formatApiError(error, options.fallbackMessage) },
-    { status: getApiErrorStatus(error, options) }
+    { error: message },
+    { status }
   );
 }
 

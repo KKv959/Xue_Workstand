@@ -41,6 +41,7 @@ const TaskContext = createContext<TaskContextValue | null>(null);
 const NOTIFIED_STORAGE_KEY = "style-workbench-notified-jobs";
 const WATCHED_STORAGE_KEY = "style-workbench-watched-jobs";
 const ACTIVE_JOB_POLL_INTERVAL_MS = 1500;
+const ACTIVE_JOB_POLL_MAX_INTERVAL_MS = 5000;
 const INITIAL_TASK_REFRESH_DELAY_MS = 1600;
 const ROUTE_TASK_REFRESH_DELAY_MS = 800;
 const FOCUS_TASK_REFRESH_COOLDOWN_MS = 15_000;
@@ -58,6 +59,7 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
   const firstLoadRef = useRef(true);
   const didInitialLoadRef = useRef(false);
   const lastRefreshAtRef = useRef(0);
+  const lastPollRttMsRef = useRef(0);
   const hasActiveJobsRef = useRef(false);
   const mountedAtRef = useRef(Date.now());
   const fullJobCacheRef = useRef<Map<string, JobRecord>>(new Map());
@@ -81,22 +83,30 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
     jobsRef.current = jobs;
   }, [jobs]);
 
-  const refreshJobs = useCallback(async () => {
+  const refreshJobsInternal = useCallback(async (options: { queueIfBusy?: boolean } = {}) => {
     if (refreshPromiseRef.current) {
-      pendingRefreshRef.current = true;
+      if (options.queueIfBusy) {
+        pendingRefreshRef.current = true;
+      }
       return refreshPromiseRef.current;
     }
 
+    didInitialLoadRef.current = true;
     const run = async (): Promise<void> => {
+      const startedAt = Date.now();
+      lastRefreshAtRef.current = startedAt;
       try {
         const data = await getJobs(cursorRef.current);
+        lastPollRttMsRef.current = Date.now() - startedAt;
         cursorRef.current = data.cursor;
-        const summaries = applyJobListResponse(jobsRef.current, data);
+        const previousJobs = jobsRef.current;
+        const summaries = applyJobListResponse(previousJobs, data);
+        let cacheOrErrorChanged = false;
         for (const removedJobId of data.removedJobIds) {
-          fullJobCacheRef.current.delete(removedJobId);
-          hydrationErrorsRef.current.delete(removedJobId);
+          if (fullJobCacheRef.current.delete(removedJobId)) cacheOrErrorChanged = true;
+          if (hydrationErrorsRef.current.delete(removedJobId)) cacheOrErrorChanged = true;
         }
-        await hydrateTrackedJobs(
+        const hydratedAny = await hydrateTrackedJobs(
           summaries,
           previousStatusRef.current,
           fullJobCacheRef.current,
@@ -105,17 +115,37 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
         );
         pruneFullJobCache(fullJobCacheRef.current, summaries);
 
-        const mergedJobs = mergeJobSummaries(
-          summaries,
-          fullJobCacheRef.current,
-          hydrationErrorsRef.current,
-          pathnameRef.current
-        ).filter((job) => !allowedKindKey || allowedKindKey.split("|").includes(job.kind));
-        jobsRef.current = mergedJobs;
-        setJobs(mergedJobs);
-        setReadError((data.readErrors || []).join("\n"));
+        const nextReadError = (data.readErrors || []).join("\n");
+        const canReusePrevious =
+          !firstLoadRef.current
+          && summaries === previousJobs
+          && !cacheOrErrorChanged
+          && !hydratedAny;
+
+        const mergedJobs = canReusePrevious
+          ? previousJobs
+          : mergeJobSummaries(
+              summaries,
+              fullJobCacheRef.current,
+              hydrationErrorsRef.current,
+              pathnameRef.current,
+              previousJobs
+            ).filter((job) => !allowedKindKey || allowedKindKey.split("|").includes(job.kind));
+
+        const listChanged =
+          mergedJobs !== previousJobs
+          && (
+            mergedJobs.length !== previousJobs.length
+            || mergedJobs.some((item, index) => item !== previousJobs[index])
+          );
+
+        if (listChanged) {
+          jobsRef.current = mergedJobs;
+          setJobs(mergedJobs);
+        }
+        setReadError((current) => (current === nextReadError ? current : nextReadError));
         handleJobDataSync(
-          mergedJobs,
+          listChanged ? mergedJobs : previousJobs,
           firstLoadRef.current,
           previousStatusRef.current,
           previousDataRevisionRef.current,
@@ -123,7 +153,7 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
           mountedAtRef.current
         );
         handleJobNotifications(
-          mergedJobs,
+          listChanged ? mergedJobs : previousJobs,
           firstLoadRef.current,
           notifiedRef.current,
           previousStatusRef.current,
@@ -151,12 +181,14 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
     return refreshPromiseRef.current;
   }, [allowedKindKey, notify, refresh]);
 
+  const refreshJobs = useCallback(() => refreshJobsInternal({ queueIfBusy: false }), [refreshJobsInternal]);
+
   useEffect(() => {
     const previousPathname = pathnameRef.current;
     pathnameRef.current = pathname;
     setJobs((current) => {
       if (!current.length) return current;
-      const merged = mergeJobSummaries(current, fullJobCacheRef.current, hydrationErrorsRef.current, pathname);
+      const merged = mergeJobSummaries(current, fullJobCacheRef.current, hydrationErrorsRef.current, pathname, current);
       const changed = merged.some((item, index) => item !== current[index]);
       return changed ? merged : current;
     });
@@ -181,8 +213,9 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
 
   useEffect(() => {
     if (libraryLoading || didInitialLoadRef.current) return;
-    didInitialLoadRef.current = true;
     const timeoutId = window.setTimeout(() => {
+      if (didInitialLoadRef.current) return;
+      didInitialLoadRef.current = true;
       void refreshJobs();
     }, INITIAL_TASK_REFRESH_DELAY_MS);
     return () => window.clearTimeout(timeoutId);
@@ -191,7 +224,11 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
   useEffect(() => {
     const maybeRefresh = () => {
       const now = Date.now();
+      if (refreshPromiseRef.current) return;
       if (!hasActiveJobsRef.current && lastRefreshAtRef.current > 0 && now - lastRefreshAtRef.current < FOCUS_TASK_REFRESH_COOLDOWN_MS) {
+        return;
+      }
+      if (hasActiveJobsRef.current && lastRefreshAtRef.current > 0 && now - lastRefreshAtRef.current < ACTIVE_JOB_POLL_INTERVAL_MS) {
         return;
       }
       void refreshJobs();
@@ -227,10 +264,14 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
 
     const scheduleNext = () => {
       if (stopped || document.visibilityState !== "visible") return;
+      const adaptiveDelay = Math.max(
+        ACTIVE_JOB_POLL_INTERVAL_MS,
+        Math.min(ACTIVE_JOB_POLL_MAX_INTERVAL_MS, Math.round(lastPollRttMsRef.current * 2))
+      );
       timeoutId = window.setTimeout(() => {
         timeoutId = undefined;
         void poll();
-      }, ACTIVE_JOB_POLL_INTERVAL_MS);
+      }, adaptiveDelay);
     };
 
     const poll = async () => {
@@ -245,7 +286,7 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
     const onVisibility = () => {
       if (stopped) return;
       if (document.visibilityState === "visible") {
-        if (timeoutId === undefined) void poll();
+        if (timeoutId === undefined) scheduleNext();
       } else if (timeoutId !== undefined) {
         window.clearTimeout(timeoutId);
         timeoutId = undefined;
@@ -253,7 +294,7 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
     };
 
     document.addEventListener("visibilitychange", onVisibility);
-    if (document.visibilityState === "visible") void poll();
+    if (document.visibilityState === "visible") scheduleNext();
     return () => {
       stopped = true;
       document.removeEventListener("visibilitychange", onVisibility);
@@ -268,27 +309,27 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
         watchedRef.current.add(result.job.id);
         persistWatchedJobIds(watchedRef.current);
         setOperationError("");
-        await refreshJobs();
+        await refreshJobsInternal({ queueIfBusy: true });
         return result.job;
       } catch (err) {
         setOperationError(err instanceof Error ? err.message : "启动后台任务失败");
         throw err;
       }
     },
-    [refreshJobs]
+    [refreshJobsInternal]
   );
 
   const cancelTask = useCallback(async (jobId: string) => {
     try {
       const result = await cancelJob(jobId);
       setOperationError("");
-      await refreshJobs();
+      await refreshJobsInternal({ queueIfBusy: true });
       return result.job;
     } catch (err) {
       setOperationError(err instanceof Error ? err.message : "停止后台任务失败");
       throw err;
     }
-  }, [refreshJobs]);
+  }, [refreshJobsInternal]);
 
   const retryTask = useCallback(async (jobId: string) => {
     try {
@@ -296,13 +337,13 @@ export function TaskProvider({ children, allowedKinds }: { children: React.React
       watchedRef.current.add(result.job.id);
       persistWatchedJobIds(watchedRef.current);
       setOperationError("");
-      await refreshJobs();
+      await refreshJobsInternal({ queueIfBusy: true });
       return result.job;
     } catch (err) {
       setOperationError(err instanceof Error ? err.message : "重试后台任务失败");
       throw err;
     }
-  }, [refreshJobs]);
+  }, [refreshJobsInternal]);
 
   const value = useMemo(
     () => ({
@@ -495,23 +536,28 @@ async function hydrateTrackedJobs(
   cache: Map<string, JobRecord>,
   hydrationErrors: Map<string, string>,
   pathname: string
-) {
+): Promise<boolean> {
   const jobsById = new Map(jobs.map((job) => [job.id, job]));
   const jobIds = jobs
     .filter((job, index) => shouldHydrateJob(job, index, previousStatus, cache, pathname))
     .map((job) => job.id);
-  if (!jobIds.length) return;
+  if (!jobIds.length) return false;
 
+  let changed = false;
   const fullJobs = await Promise.all(
     [...new Set(jobIds)].map(async (jobId) => {
       try {
         const job = (await getJob(jobId)).job;
-        hydrationErrors.delete(jobId);
+        if (hydrationErrors.delete(jobId)) changed = true;
         return job;
       } catch (err) {
         const summary = jobsById.get(jobId);
         if (summary && shouldExposeHydrationError(summary)) {
-          hydrationErrors.set(jobId, formatHydrationError(err));
+          const formatted = formatHydrationError(err);
+          if (hydrationErrors.get(jobId) !== formatted) {
+            hydrationErrors.set(jobId, formatted);
+            changed = true;
+          }
         }
         return null;
       }
@@ -519,8 +565,12 @@ async function hydrateTrackedJobs(
   );
 
   for (const job of fullJobs) {
-    if (job) cache.set(job.id, job);
+    if (job) {
+      cache.set(job.id, job);
+      changed = true;
+    }
   }
+  return changed;
 }
 
 function shouldHydrateJob(
@@ -571,9 +621,12 @@ function mergeJobSummaries(
   jobs: JobListItem[],
   cache: Map<string, JobRecord>,
   hydrationErrors: Map<string, string>,
-  pathname: string
+  pathname: string,
+  previousJobs: JobRecord[] = []
 ) {
+  const previousById = new Map(previousJobs.map((job) => [job.id, job]));
   return jobs.map((job) => {
+    const prev = previousById.get(job.id);
     // Keep the stored status intact; pages treat a recovery failure as interrupted.
     if (job.recoveryError) job = { ...job, status: "interrupted", error: job.recoveryError, message: job.recoveryError };
     const hydrationError = hydrationErrors.get(job.id);
@@ -581,14 +634,32 @@ function mergeJobSummaries(
     if (fullJob) {
       const mergedJob = { ...fullJob, ...job,
         ...(job.hasResult && (job.dataRevision || 0) > (fullJob.dataRevision || 0) ? { result: undefined } : {}) };
-      return hydrationError ? { ...mergedJob, error: hydrationError, message: hydrationError } : mergedJob;
+      const finalJob = hydrationError ? { ...mergedJob, error: hydrationError, message: hydrationError } : mergedJob;
+      return prev && isSameMergedJob(prev, finalJob) ? prev : finalJob;
     }
     if (isJobRelevantToHref(job, pathname)) {
-      if (hydrationError) return { ...job, error: hydrationError, message: hydrationError };
-      return job;
+      const finalJob = hydrationError ? { ...job, error: hydrationError, message: hydrationError } : job;
+      return prev && isSameMergedJob(prev, finalJob) ? prev : finalJob;
+    }
+    if (prev && prev.partialText === undefined && prev.result === undefined && isSameMergedJob(prev, job)) {
+      return prev;
     }
     return { ...job, partialText: undefined, result: undefined };
   });
+}
+
+function isSameMergedJob(left: JobRecord, right: JobRecord) {
+  return left.id === right.id
+    && left.status === right.status
+    && left.updatedAt === right.updatedAt
+    && left.stage === right.stage
+    && left.progress === right.progress
+    && left.message === right.message
+    && left.error === right.error
+    && left.recoveryError === right.recoveryError
+    && left.dataRevision === right.dataRevision
+    && left.partialText === right.partialText
+    && left.result === right.result;
 }
 
 function pruneFullJobCache(cache: Map<string, JobRecord>, jobs: JobListItem[]) {

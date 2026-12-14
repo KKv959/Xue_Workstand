@@ -1,4 +1,5 @@
 import { createKeyedCache, createSingletonCache } from "./client-cache";
+import { extractEngagementResearchProjectName } from "./engagement-identity";
 import { loadCachedTranscript, invalidateTranscriptCache, type TranscriptIdentity } from "./transcript-cache";
 import type { ImageFile, ImageGenerationConfig, ImageGenerationList, ImageGenerationRecord } from "./image-generation-types";
 import type { WriterPromptAssistResult } from "./writer-prompt-assist";
@@ -69,6 +70,7 @@ import type { DouyinHotlistRefreshLogResponse } from "./douyin-hotlist-refresh-l
 let draftsCache: { drafts: DraftSummary[] } | null = null;
 let draftsRequest: Promise<{ drafts: DraftSummary[] }> | null = null;
 let draftsCacheRevision = 0;
+const MAX_OVERRIDE_CACHE_ENTRIES = 30;
 const draftOverrides = new Map<string, Draft>();
 const deletedDraftIds = new Set<string>();
 let engagementRecordsCache: { records: EngagementRecordSummary[] } | null = null;
@@ -103,6 +105,7 @@ type WriteCopyRequest = {
   save?: boolean;
   useWebResearch?: boolean;
   parentDraftId?: string;
+  revisionTargets?: Array<{ parentDraftId: string; currentContent: string }>;
   currentContent?: string;
   revisionInstruction?: string;
   revisionScope?: WriteRevisionScope;
@@ -228,6 +231,7 @@ async function readNdjsonStream<TEvent extends { type: string }>(
     ...options,
     cache: "no-store"
   }).catch((error) => {
+    if (options.signal?.aborted) throw error;
     throw new Error(describeRequestError(error));
   });
 
@@ -298,16 +302,37 @@ async function readNdjsonStream<TEvent extends { type: string }>(
   }
 }
 
+function setBoundedMapEntry<T>(map: Map<string, T>, key: string, value: T, maxEntries = MAX_OVERRIDE_CACHE_ENTRIES) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
+function draftUpdatedAt(draft: Pick<Draft, "updatedAt"> | Pick<DraftSummary, "updatedAt">) {
+  const value = Date.parse(draft.updatedAt);
+  return Number.isFinite(value) ? value : 0;
+}
+
 function rememberDrafts(drafts: Draft[]) {
   const activeDrafts = drafts.filter((draft) => !deletedDraftIds.has(draft.id));
   if (!activeDrafts.length) return;
-  for (const draft of activeDrafts) draftOverrides.set(draft.id, draft);
+  for (const draft of activeDrafts) setBoundedMapEntry(draftOverrides, draft.id, draft);
   draftsCache = {
     drafts: mergeDraftOverrides(draftsCache?.drafts ?? [], activeDrafts.map(draftSummaryFromDraft))
   };
 }
 
 function rememberDraftList(drafts: DraftSummary[]) {
+  for (const draft of drafts) {
+    const current = draftOverrides.get(draft.id);
+    if (current && draftUpdatedAt(draft) > draftUpdatedAt(current)) {
+      draftOverrides.delete(draft.id);
+    }
+  }
   draftsCache = {
     drafts: mergeDraftOverrides(drafts)
   };
@@ -321,7 +346,11 @@ function mergeDraftOverrides(drafts: DraftSummary[], additions: DraftSummary[] =
       .map((draft) => [draft.id, draft])
   );
   for (const [draftId, draft] of draftOverrides) {
-    if (!deletedDraftIds.has(draftId)) byId.set(draftId, draftSummaryFromDraft(draft));
+    if (deletedDraftIds.has(draftId)) continue;
+    const existing = byId.get(draftId);
+    if (!existing || draftUpdatedAt(draft) >= draftUpdatedAt(existing)) {
+      byId.set(draftId, draftSummaryFromDraft(draft));
+    }
   }
   return [...byId.values()].sort(compareCreatedAtDesc);
 }
@@ -368,7 +397,7 @@ function rememberEngagementRecords(records: EngagementRecord[]) {
   for (const record of records) {
     const current = engagementRecordOverrides.get(record.id);
     if (!current || recordUpdatedAt(record) >= recordUpdatedAt(current)) {
-      engagementRecordOverrides.set(record.id, record);
+      setBoundedMapEntry(engagementRecordOverrides, record.id, record);
     }
   }
   const rememberedRecords = records
@@ -404,6 +433,7 @@ export function engagementSummaryFromRecord(record: EngagementRecord): Engagemen
     sourceType: record.sourceType,
     title: record.title,
     sourceAccountName: record.sourceAccountName,
+    projectName: record.projectName?.trim() || extractEngagementResearchProjectName(record),
     sourceUrl: record.sourceUrl,
     platform: record.platform,
     draftId: record.draftId,
@@ -504,20 +534,23 @@ export function getLibraryOverview() {
   return requestJson<LibraryOverviewResponse>("/api/library/overview");
 }
 
-export function getGrossMarginLibrary(options: { fresh?: boolean; revalidate?: boolean } = {}): Promise<GrossMarginLibrary> {
+export function getGrossMarginLibrary(options: { fresh?: boolean; revalidate?: boolean; _attempt?: number } = {}): Promise<GrossMarginLibrary> {
   if (!options.fresh && !options.revalidate && grossMarginLibraryCache && !grossMarginLibraryCache.accountSourceRefreshing && Date.now() < grossMarginLibraryCacheExpiresAt) return Promise.resolve(grossMarginLibraryCache);
   if (grossMarginLibraryRequest && (!options.fresh || grossMarginLibraryRequestFresh)) return grossMarginLibraryRequest;
   if (options.fresh) grossMarginLibraryCacheRevision += 1;
 
   const suffix = options.fresh ? "?refreshAccounts=1" : options.revalidate ? "?cachedAccounts=1" : "";
   const cacheRevision = grossMarginLibraryCacheRevision;
+  const attempt = options._attempt ?? 0;
   const request = requestJson<GrossMarginLibrary>(`/api/gross-margin${suffix}`)
     .then((library) => {
       if (cacheRevision === grossMarginLibraryCacheRevision) {
         rememberGrossMarginLibrary(library, false);
         return library;
       }
-      return grossMarginLibraryCache ?? getGrossMarginLibrary({ revalidate: options.revalidate });
+      if (grossMarginLibraryCache) return grossMarginLibraryCache;
+      if (attempt < 1) return getGrossMarginLibrary({ revalidate: options.revalidate, _attempt: attempt + 1 });
+      return library;
     })
     .finally(() => {
       if (grossMarginLibraryRequest === request) grossMarginLibraryRequest = null;
@@ -728,12 +761,7 @@ export async function exportAccountTranscripts(input: { platform: Platform; acco
   });
 
   if (!response.ok) {
-    const fallbackResponse = response.clone();
-    const data = (await response.json().catch(async () => {
-      const text = await fallbackResponse.text().catch(() => "");
-      return { error: summarizeHttpError(response.status, text, response.headers.get("content-type")) };
-    })) as { error?: unknown };
-    throw new Error(normalizeApiError(data.error) || summarizeHttpError(response.status));
+    throw new Error(await readApiErrorResponse(response));
   }
 
   const fileName = fileNameFromContentDisposition(response.headers.get("content-disposition")) || "账号转写稿.docx";
@@ -758,7 +786,14 @@ export function restoreLibraryTrashOperation(operationId: string) {
   return requestJson<{ operation: LibraryTrashOperation }>("/api/library/trash", {
     method: "POST",
     body: JSON.stringify({ action: "restore", operationId })
-  }).finally(() => invalidateTranscriptCache());
+  }).finally(() => {
+    deletedDraftIds.clear();
+    invalidateDraftsCache();
+    invalidateEngagementRecordsCache();
+    invalidateImageRecordsCache();
+    invalidateGrossMarginLibraryCache();
+    invalidateTranscriptCache();
+  });
 }
 
 export function getJob(jobId: string) {
@@ -1063,6 +1098,7 @@ export function invalidateEngagementRecordsCache() {
   engagementRecordsCacheRevision += 1;
   engagementRecordsCache = null;
   engagementRecordsRequest = null;
+  engagementRecordOverrides.clear();
 }
 
 export function refreshEngagementRecords() {
@@ -1115,12 +1151,7 @@ export async function downloadSingleVideoAsset(input: { url: string; kind: Singl
   });
 
   if (!response.ok) {
-    const fallbackResponse = response.clone();
-    const data = (await response.json().catch(async () => {
-      const text = await fallbackResponse.text().catch(() => "");
-      return { error: summarizeHttpError(response.status, text, response.headers.get("content-type")) };
-    })) as { error?: unknown };
-    throw new Error(normalizeApiError(data.error) || summarizeHttpError(response.status));
+    throw new Error(await readApiErrorResponse(response));
   }
 
   const fallbackName = input.kind === "cover" ? "视频封面.jpg" : input.kind === "audio" ? "视频音频.mp3" : "视频文件.mp4";
@@ -1241,18 +1272,93 @@ export async function uploadWriterSourceFiles(files: File[]) {
   return response.json() as Promise<{ files: WriterSourceFileImport[] }>;
 }
 
+export type WriteChatStreamRequest = {
+  styleRef: Extract<import("./types").WriteStyleReferenceInput, { targetType: "account" }>;
+  messages: Array<{ role: "user" | "assistant"; content: string }>;
+  useWebResearch?: boolean;
+  parentDraftId?: string;
+  sourceText?: string;
+  supportDocLinks?: string;
+  save?: boolean;
+};
+
+export type WriteChatStreamContext = {
+  accountName: string;
+  sampleTitles: string[];
+  lengthProfile: { count: number; min: number; median: number; max: number } | null;
+  research?: string;
+  researchWarning?: string;
+  reusedResearch?: boolean;
+};
+
+export type WriteChatStreamResult = WriteResult & {
+  sampleTitles?: string[];
+  lengthProfile?: { count: number; min: number; median: number; max: number } | null;
+  researchWarning?: string;
+  reusedResearch?: boolean;
+};
+
+export async function streamWriteChat(
+  input: WriteChatStreamRequest,
+  handlers: {
+    signal?: AbortSignal;
+    onStage?: (payload: { stage: string; message: string; progress?: number }) => void;
+    onContext?: (context: WriteChatStreamContext) => void;
+    onDelta?: (delta: string) => void;
+    onResult?: (result: WriteChatStreamResult) => void;
+  }
+) {
+  await readNdjsonStream<
+    | { type: "stage"; stage: string; message: string; progress?: number }
+    | { type: "context"; data: WriteChatStreamContext }
+    | { type: "delta"; delta: string }
+    | { type: "result"; data: WriteChatStreamResult }
+    | { type: "error"; message: string }
+    | { type: "done" }
+  >(
+    "/api/write/chat",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+      signal: handlers.signal
+    },
+    (event) => {
+      if (event.type === "stage") handlers.onStage?.(event);
+      if (event.type === "context") handlers.onContext?.(event.data);
+      if (event.type === "delta") handlers.onDelta?.(event.delta);
+      if (event.type === "result") {
+        if (event.data.draft) rememberDrafts([event.data.draft]);
+        handlers.onResult?.(event.data);
+      }
+    }
+  );
+}
+
 export async function streamWriteCopy(
   input: WriteCopyRequest,
   handlers: {
+    signal?: AbortSignal;
     onStage?: (payload: { stage: string; message: string; progress?: number }) => void;
     onDelta?: (delta: string) => void;
-    onResearch?: (research: string) => void;
+    onBatchStart?: (payload: {
+      variants: Array<{ styleKey: string; styleTitle: string; sampleCount?: number }>;
+      preparationFailures: import("./types").WriteVariantFailure[];
+    }) => void;
+    onVariantDelta?: (styleKey: string, delta: string) => void;
+    onVariantDone?: (styleKey: string, result: import("./types").WriteVariantResult) => void;
+    onVariantError?: (styleKey: string, failure: import("./types").WriteVariantFailure) => void;
+    onResearch?: (research: string, warning?: string) => void;
     onResult?: (result: WriteGenerationResult) => void;
   }
 ) {
   await readNdjsonStream<
     | { type: "stage"; stage: string; message: string; progress?: number }
     | { type: "delta"; delta: string }
+    | { type: "batch-start"; variants: Array<{ styleKey: string; styleTitle: string; sampleCount?: number }>; preparationFailures: import("./types").WriteVariantFailure[] }
+    | { type: "variant-delta"; styleKey: string; delta: string }
+    | { type: "variant-done"; styleKey: string; data: import("./types").WriteVariantResult }
+    | { type: "variant-error"; styleKey: string; failure: import("./types").WriteVariantFailure }
     | { type: "result"; data: (Partial<WriteResult> & { phase?: string }) | WriteBatchResult }
     | { type: "error"; message: string }
     | { type: "done" }
@@ -1261,7 +1367,8 @@ export async function streamWriteCopy(
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input)
+      body: JSON.stringify(input),
+      signal: handlers.signal
     },
     (event) => {
       if (event.type === "stage") {
@@ -1270,16 +1377,32 @@ export async function streamWriteCopy(
       if (event.type === "delta") {
         handlers.onDelta?.(event.delta);
       }
+      if (event.type === "batch-start") {
+        handlers.onBatchStart?.({ variants: event.variants, preparationFailures: event.preparationFailures });
+      }
+      if (event.type === "variant-delta") {
+        handlers.onVariantDelta?.(event.styleKey, event.delta);
+      }
+      if (event.type === "variant-done") {
+        if (event.data.draft) rememberDrafts([event.data.draft]);
+        handlers.onVariantDone?.(event.styleKey, event.data);
+      }
+      if (event.type === "variant-error") {
+        handlers.onVariantError?.(event.styleKey, event.failure);
+      }
       if (event.type === "result") {
         if ("kind" in event.data && event.data.kind === "write-batch") {
+          const drafts = event.data.results.flatMap(item => item.draft ? [item.draft] : []);
+          if (drafts.length) rememberDrafts(drafts);
           handlers.onResult?.(event.data);
           return;
         }
-        const singleData = event.data as Partial<WriteResult> & { phase?: string };
-        if (singleData.phase === "research" && singleData.research) {
-          handlers.onResearch?.(singleData.research);
+        const singleData = event.data as Partial<WriteResult> & { phase?: string; researchWarning?: string };
+        if (singleData.phase === "research" && (singleData.research || singleData.researchWarning)) {
+          handlers.onResearch?.(singleData.research || "", singleData.researchWarning);
         }
         if (typeof singleData.content === "string" && typeof singleData.usedModel === "string") {
+          if (singleData.draft) rememberDrafts([singleData.draft]);
           handlers.onResult?.({
             content: singleData.content,
             research: singleData.research,
@@ -1354,6 +1477,7 @@ export function invalidateDraftsCache() {
   draftsCacheRevision += 1;
   draftsCache = null;
   draftsRequest = null;
+  draftOverrides.clear();
 }
 
 export function refreshDrafts() {
@@ -1409,12 +1533,7 @@ export async function exportEngagementRecord(recordId: string) {
   });
 
   if (!response.ok) {
-    const fallbackResponse = response.clone();
-    const data = (await response.json().catch(async () => {
-      const text = await fallbackResponse.text().catch(() => "");
-      return { error: summarizeHttpError(response.status, text, response.headers.get("content-type")) };
-    })) as { error?: unknown };
-    throw new Error(normalizeApiError(data.error) || summarizeHttpError(response.status));
+    throw new Error(await readApiErrorResponse(response));
   }
 
   const fileName = fileNameFromContentDisposition(response.headers.get("content-disposition")) || "数据维护.docx";
@@ -1658,6 +1777,29 @@ export function getImageGenerationConfig() {
 }
 export function getImageGenerationRecord(id: string) {
   return imageDetailCache.load(id, () => requestJson<{ record: ImageGenerationRecord; references: ImageFile[] }>(`/api/images/${encodeURIComponent(id)}`));
+}
+export function getImageGenerationRecordsBatch(ids: string[]) {
+  const uniqueIds = [...new Set(ids.filter(Boolean))];
+  if (!uniqueIds.length) return Promise.resolve<Array<{ record: ImageGenerationRecord; references: ImageFile[] }>>([]);
+  const missing = uniqueIds.filter((id) => !imageDetailCache.peek(id));
+  if (!missing.length) {
+    return Promise.resolve(
+      uniqueIds
+        .map((id) => imageDetailCache.peek(id))
+        .filter((item): item is { record: ImageGenerationRecord; references: ImageFile[] } => Boolean(item))
+    );
+  }
+  const params = new URLSearchParams();
+  missing.forEach((id) => params.append("detailId", id));
+  return requestJson<{ items: Array<{ record: ImageGenerationRecord; references: ImageFile[] }> }>(`/api/images?${params.toString()}`)
+    .then(({ items }) => {
+      for (const item of items) {
+        imageDetailCache.set(item.record.id, item);
+      }
+      return uniqueIds
+        .map((id) => imageDetailCache.peek(id))
+        .filter((item): item is { record: ImageGenerationRecord; references: ImageFile[] } => Boolean(item));
+    });
 }
 export async function uploadImageReferences(files: File[]) {
   const form = new FormData();

@@ -7,6 +7,11 @@ import test from "node:test";
 import type { Logger } from "pino";
 import { buildWriterWebResearchMessages, completePreparedWriteCopy, prepareWriteCopyContext, webSearchCompleteStrict } from "../src/lib/ai";
 import { saveStyle, upsertAccount } from "../src/lib/storage";
+import {
+  normalizeResearchPromptForCache,
+  parseResearchPreview,
+  shouldReuseExistingChatResearch
+} from "../src/lib/writer-research";
 import { writerResearchBoundaryInstruction } from "../src/lib/writer-prompts";
 import { getConfiguredWebResearchConfigs } from "../src/lib/model-runtime";
 import { cachedWriterResearch } from "../src/lib/storage/writer-research";
@@ -55,8 +60,10 @@ test("原生检索失败直接停止，不兜底或缓存失败；旧备用缓�
       configs: getConfiguredWebResearchConfigs().map(({ baseUrl, responsesUrl, model, wireApi, serviceTier }) => ({ baseUrl, responsesUrl, model, wireApi, serviceTier })) });
     await cachedWriterResearch(legacyFingerprint, async () => ({ content: "检索方式：opencli duckduckgo search\n旧备用搜索资料", cacheable: true }));
     for (let count = 1; count <= 2; count++) {
-      await assert.rejects(prepareWriteCopyContext(input), /接口不兼容.*本次未生成草稿/);
-      assert.equal(requests.length, count, "失败不缓存，不悄悄返回旧备用资料或发起正文请求");
+      const degraded = await prepareWriteCopyContext(input);
+      assert.match(degraded.researchWarning || "", /接口不兼容.*已自动改用已有素材继续生成/);
+      assert.equal(degraded.research, "");
+      assert.equal(requests.length, count, "失败自动降级但不缓存，不悄悄返回旧备用资料");
     }
     assert.equal((await fs.readdir(path.join(root, ".cache", "writer-research"))).length, 1, "只保留已有的旧缓存文件");
     fail = false;
@@ -80,11 +87,11 @@ test("原生检索失败直接停止，不兜底或缓存失败；旧备用缓�
   }
 });
 
-test("写作检索 59 秒可完成；60 秒预算到期明确失败，不重试或生成草稿", async (t) => {
+test("写作检索 44 秒可完成；45 秒预算到期优雅降级不重试，保留已有素材继续写", async (t) => {
   const original = { ...process.env };
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "writer-slow-research-"));
   let calls = 0;
-  let elapsed = 59_000;
+  let elapsed = 44_000;
   const logger = (globalThis as typeof globalThis & { __styleWorkbenchLogger?: Logger }).__styleWorkbenchLogger;
   assert.ok(logger);
   const info = t.mock.method(logger, "info");
@@ -122,9 +129,10 @@ test("写作检索 59 秒可完成；60 秒预算到期明确失败，不重试�
     assert.ok(Number(diagnostic?.outputChars) > 0);
     assert.ok(!JSON.stringify(diagnostic).includes("官方介绍"));
 
-    elapsed = 60_001;
-    await assert.rejects(prepareWriteCopyContext({ platform: account.platform, accountId: account.id,
-      mode: "topic", prompt: "另一个产品的官方介绍", useWebResearch: true }), /模型联网搜索超时，本次未生成草稿/);
+    elapsed = 45_001;
+    const degraded = await prepareWriteCopyContext({ platform: account.platform, accountId: account.id,
+      mode: "topic", prompt: "另一个产品的官方介绍", useWebResearch: true });
+    assert.match(degraded.researchWarning || "", /模型联网搜索超时.*已自动改用已有素材继续生成/);
     assert.equal(calls, 2, "总预算到期后不再发起一次注定超时的完整重试");
   } finally {
     t.mock.timers.reset();
@@ -221,6 +229,30 @@ test("首选搜索兼容 auto 工具选择，断流仅重试一次；参数、�
   }
 });
 
+test("相同长素材微调写作要求命中检索缓存；多轮纯改稿复用联网资料；预览解析提取要点与链接", () => {
+  const longSource = "《仙境传说RO：守护永恒的爱2》冬季二测把普隆德拉南门做成了6V6夺旗赛，并且主打无缝开放世界与武僧回归。".repeat(3);
+  assert.equal(
+    normalizeResearchPromptForCache("先理解原文，提炼核心信息，再用账号自己的风格重构文案。找一个更好的切入点，不要照搬原文的思路，也不要只是换个说法。", longSource),
+    normalizeResearchPromptForCache("先理解原文，提炼核心信息，再用账号自己的风格重构文案，不要只是换个说法。", longSource),
+    "同一素材仅微调风格指令时归一化结果一致，命中缓存"
+  );
+  assert.notEqual(
+    normalizeResearchPromptForCache("按风格改写", longSource),
+    normalizeResearchPromptForCache("补充核实二测具体开测日期", longSource),
+    "新增具体查证问题时不误复用旧缓存"
+  );
+
+  const existing = "联网检索资料：\n- 官方已办过南门夺旗体验赛 ([taptap.cn](https://www.taptap.cn/moment/1))";
+  assert.equal(shouldReuseExistingChatResearch({ existingResearch: existing, userMessage: "开头太慢，改短更直接一点", hasNewMaterial: false }), true);
+  assert.equal(shouldReuseExistingChatResearch({ existingResearch: existing, userMessage: "再帮我查一下网友对南门夺旗的最新吐槽", hasNewMaterial: false }), false);
+  assert.equal(shouldReuseExistingChatResearch({ existingResearch: existing, userMessage: "把新素材也写进去", hasNewMaterial: true }), false);
+
+  const parsed = parseResearchPreview(existing);
+  assert.equal(parsed.length, 1);
+  assert.match(parsed[0].text, /官方已办过南门夺旗体验赛/);
+  assert.equal(parsed[0].links[0]?.url, "https://www.taptap.cn/moment/1");
+});
+
 test("简短联网资料直接用于首稿与续改，保留来源和用户原话，不追加搜索", async () => {
   const originalEnv = { ...process.env };
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "writer-research-boundary-"));
@@ -265,7 +297,7 @@ test("简短联网资料直接用于首稿与续改，保留来源和用户原�
       assert.equal(requests.length, count + 1, "准备首稿只请求一次联网研究");
       assert.deepEqual(requests.at(-1)?.tools, [{ type: "web_search" }]);
       assert.equal(requests.at(-1)?.tool_choice, "auto");
-      assert.equal(requests.at(-1)?.max_output_tokens, 5000);
+      assert.equal(requests.at(-1)?.max_output_tokens, 2200);
       assert.equal("max_tool_calls" in requests.at(-1)!, false);
       assert.ok(prepared.messages[0].content.includes(writerResearchBoundaryInstruction()));
       assert.ok(prepared.messages[1].content.includes(material), "自然文本直接交给写作模型");
@@ -296,4 +328,28 @@ test("简短联网资料直接用于首稿与续改，保留来源和用户原�
     Object.assign(process.env, originalEnv);
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+test("相同长素材微调写作要求命中检索缓存；多轮纯改稿复用联网资料；预览解析提取要点与链接", () => {
+  const longSource = "《仙境传说RO：守护永恒的爱2》冬季二测把普隆德拉南门做成了6V6夺旗赛，并且主打无缝开放世界与武僧回归。".repeat(3);
+  assert.equal(
+    normalizeResearchPromptForCache("先理解原文，提炼核心信息，再用账号自己的风格重构文案。找一个更好的切入点，不要照搬原文的思路，也不要只是换个说法。", longSource),
+    normalizeResearchPromptForCache("先理解原文，提炼核心信息，再用账号自己的风格重构文案，不要只是换个说法。", longSource),
+    "同一素材仅微调风格指令时归一化结果一致，命中缓存"
+  );
+  assert.notEqual(
+    normalizeResearchPromptForCache("按风格改写", longSource),
+    normalizeResearchPromptForCache("补充核实二测具体开测日期", longSource),
+    "新增具体查证问题时不误复用旧缓存"
+  );
+
+  const existing = "联网检索资料：\n- 官方已办过南门夺旗体验赛 ([taptap.cn](https://www.taptap.cn/moment/1))";
+  assert.equal(shouldReuseExistingChatResearch({ existingResearch: existing, userMessage: "开头太慢，改短更直接一点", hasNewMaterial: false }), true);
+  assert.equal(shouldReuseExistingChatResearch({ existingResearch: existing, userMessage: "再帮我查一下网友对南门夺旗的最新吐槽", hasNewMaterial: false }), false);
+  assert.equal(shouldReuseExistingChatResearch({ existingResearch: existing, userMessage: "把新素材也写进去", hasNewMaterial: true }), false);
+
+  const parsed = parseResearchPreview(existing);
+  assert.equal(parsed.length, 1);
+  assert.match(parsed[0].text, /官方已办过南门夺旗体验赛/);
+  assert.equal(parsed[0].links[0]?.url, "https://www.taptap.cn/moment/1");
 });

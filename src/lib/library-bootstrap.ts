@@ -1,4 +1,4 @@
-import { getAccountDetail, getLibraryOverview, getTranscriptSnapshot } from "./storage";
+import { getAccountDetail, getLibraryOverview, getTranscriptHead } from "./storage";
 import { filterLibraryAccounts, selectLibraryVideos } from "./library-selection";
 import { canReadTranscript, makePreview } from "@/app/library/_components/library-view-utils";
 import type { LibraryBootstrapResponse } from "./types";
@@ -12,7 +12,7 @@ export async function getLibraryBootstrap(params: URLSearchParams): Promise<Libr
   const { selectedVideo } = selectLibraryVideos(account, params);
   if (!selectedVideo || !canReadTranscript(selectedVideo)) return { overview, account, transcript: null };
   try {
-    const snapshot = await getTranscriptSnapshot(account.platform, account.id, selectedVideo.id);
+    const snapshot = await getTranscriptHead(account.platform, account.id, selectedVideo.id);
     if (!snapshot.transcript.trim()) throw new Error("这份原稿为空或文件缺失，请重新转写或检查资料库文件。");
     return { overview, account, transcript: { videoId: selectedVideo.id, preview: makePreview(snapshot.transcript), revision: snapshot.revision } };
   } catch (error) {

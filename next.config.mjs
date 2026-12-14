@@ -4,6 +4,12 @@ const nextConfig = {
   reactStrictMode: true,
   devIndicators: false,
   output: "standalone",
+  experimental: {
+    staleTimes: {
+      dynamic: 120,
+      static: 300
+    }
+  },
   turbopack: { moduleIds: "named" }
 };
 

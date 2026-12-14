@@ -45,7 +45,7 @@ const navItems: NavItem[] = [
 const navGroupOrder: NavItem["group"][] = ["内容发现", "创作工作区", "数据与工具"];
 
 const grossMarginNavItems = navItems.filter((item) => item.href.startsWith("/gross-margin"));
-const ROUTE_INTENT_DELAY_MS = 180;
+const ROUTE_INTENT_DELAY_MS = 40;
 
 export function AppNav({ appMode }: { appMode: AppMode }) {
   const pathname = usePathname();

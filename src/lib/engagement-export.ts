@@ -1,5 +1,5 @@
 import { AlignmentType, Document, HeadingLevel, LevelFormat, Packer, Paragraph, TextRun } from "docx";
-import { extractBvid, extractDouyinAwemeId, getVideoComparableKey } from "./platform-links";
+import { buildEngagementVideoMatchKeys, hasSharedEngagementVideoKey } from "./engagement-identity";
 import { getGrossMarginMonitorRecords, resolveEngagementRecord } from "./storage";
 import { resolveLinkSourceAccountName } from "./transcription";
 
@@ -125,13 +125,13 @@ async function resolveExportAccountName(record: Awaited<ReturnType<typeof resolv
 }
 
 async function resolveLocalMonitorAccountName(record: Awaited<ReturnType<typeof resolveEngagementRecord>>) {
-  const recordKeys = buildMonitorMatchKeys(record.sourceUrl, record.resolvedUrl);
+  const recordKeys = buildEngagementVideoMatchKeys(record.sourceUrl, record.resolvedUrl);
   if (!recordKeys.size) return "";
 
   const records = await getGrossMarginMonitorRecords();
   const matched = records.find((item) => {
     if (!item.accountName?.trim()) return false;
-    return hasSharedKey(recordKeys, buildMonitorMatchKeys(item.videoUrl, item.videoKey));
+    return hasSharedEngagementVideoKey(recordKeys, buildEngagementVideoMatchKeys(item.videoUrl, item.videoKey));
   });
 
   return matched?.accountName?.trim() || "";
@@ -139,66 +139,6 @@ async function resolveLocalMonitorAccountName(record: Awaited<ReturnType<typeof 
 
 function getRecordCandidateUrls(record: Awaited<ReturnType<typeof resolveEngagementRecord>>) {
   return uniqueStrings([record.resolvedUrl, record.sourceUrl]);
-}
-
-function buildMonitorMatchKeys(...values: Array<string | undefined>) {
-  const keys = new Set<string>();
-  for (const value of values) {
-    const input = value?.trim();
-    if (!input) continue;
-
-    if (isStableMonitorKey(input)) keys.add(input.toLowerCase());
-
-    const bvid = extractBvid(input);
-    if (bvid) keys.add(`bilibili:${bvid.toUpperCase()}`);
-
-    const awemeId = extractDouyinAwemeId(input);
-    if (awemeId) keys.add(`douyin:${awemeId}`);
-
-    const comparableKey = getVideoComparableKey(input);
-    if (isStableMonitorKey(comparableKey)) keys.add(comparableKey.toLowerCase());
-
-    const urlKey = normalizeUrlKey(input);
-    if (urlKey) keys.add(urlKey);
-  }
-  return keys;
-}
-
-function isStableMonitorKey(value: string) {
-  return /^douyin:\d{10,}$/i.test(value) || /^bilibili:BV[0-9A-Za-z]+$/i.test(value);
-}
-
-function hasSharedKey(left: Set<string>, right: Set<string>) {
-  for (const key of left) {
-    if (right.has(key)) return true;
-  }
-  return false;
-}
-
-function normalizeUrlKey(value?: string) {
-  const input = value?.trim();
-  if (!input) return "";
-  try {
-    const parsed = new URL(input);
-    const host = parsed.hostname.replace(/^www\./, "");
-    const pathname = parsed.pathname.replace(/\/$/, "");
-    const searchKey = getStableSearchKey(parsed.searchParams);
-    if (!pathname && !searchKey) return "";
-    if (pathname === "/" && !searchKey) return "";
-    if (searchKey) return `${host}${pathname}?${searchKey}`.toLowerCase();
-    return `${host}${pathname}`.toLowerCase();
-  } catch {
-    const normalized = input.replace(/^https?:\/\//i, "").replace(/^www\./i, "").replace(/\/$/, "").toLowerCase();
-    return normalized.includes("/") ? normalized : "";
-  }
-}
-
-function getStableSearchKey(searchParams: URLSearchParams) {
-  for (const key of ["bvid", "aid", "aweme_id", "modal_id", "item_id"]) {
-    const value = searchParams.get(key)?.trim();
-    if (value) return `${key}=${value}`;
-  }
-  return "";
 }
 
 function uniqueStrings(values: Array<string | undefined>) {

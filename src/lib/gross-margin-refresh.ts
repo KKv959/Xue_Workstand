@@ -1,3 +1,4 @@
+import { getDouyinAccessError } from "./douyin-access-errors";
 import { getDouyinVideoIdentity } from "./opencli-douyin-detail";
 import { mapWithConcurrency } from "./concurrency";
 import {
@@ -33,13 +34,15 @@ const MONITOR_REFRESH_LOG_PREFIX = "[gross-margin-monitor]";
 const DEFAULT_MONITOR_REFRESH_CONCURRENCY = 6;
 const MAX_MONITOR_REFRESH_CONCURRENCY = 6;
 
-const douyinSingleVideoStatsCache = new Map<
-  string,
-  {
-    expiresAt: number;
-    promise: ReturnType<typeof getDouyinVideoStatsByUrl>;
-  }
->();
+type DouyinSingleVideoStatsCacheEntry = {
+  expiresAt: number;
+  promise: ReturnType<typeof getDouyinVideoStatsByUrl>;
+};
+const globalGrossMarginRefresh = globalThis as typeof globalThis & {
+  __styleWorkbenchDouyinSingleVideoStatsCache?: Map<string, DouyinSingleVideoStatsCacheEntry>;
+};
+const douyinSingleVideoStatsCache: Map<string, DouyinSingleVideoStatsCacheEntry> =
+  globalGrossMarginRefresh.__styleWorkbenchDouyinSingleVideoStatsCache ??= new Map<string, DouyinSingleVideoStatsCacheEntry>();
 
 function raceWithAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
@@ -307,6 +310,7 @@ export async function refreshGrossMarginMonitorRecords(recordIds?: string[], opt
       bilibiliCount: records.filter((record) => record.platform === "bilibili").length
     });
     const douyinRecords = records.filter((record) => record.platform === "douyin");
+    let douyinBatchAccessError: string | null = null;
     const douyinResults = douyinRecords.length
       ? await timeMonitorOperation(
           logger.onTiming,
@@ -317,8 +321,10 @@ export async function refreshGrossMarginMonitorRecords(recordIds?: string[], opt
             signal: options.signal
           }),
           { count: douyinRecords.length }
-        ).catch(() => {
+        ).catch((error) => {
           throwIfAborted(options.signal);
+          const accessError = getDouyinAccessError(error);
+          if (accessError) douyinBatchAccessError = accessError;
           return [];
         })
       : [];
@@ -331,21 +337,30 @@ export async function refreshGrossMarginMonitorRecords(recordIds?: string[], opt
 
     const concurrency = monitorRefreshConcurrency();
     let completed = 0;
+    let progressChain: Promise<void> = Promise.resolve();
     refreshed = await timeMonitorOperation(
       logger.onTiming,
       "monitor.records.process",
       () => mapWithConcurrency(records, concurrency, async (record) => {
         throwIfAborted(options.signal);
         const fetched = douyinFetchedById.get(record.id);
-        const refreshedRecord = fetched
-          ? await saveRefreshedMonitorRecord(record, fetched, logger.onTiming)
-          : await refreshMonitorRecordSnapshot(record, logger.onTiming, options.signal);
-        completed += 1;
-        await options.onProgress?.({
-          completed,
-          total: records.length,
-          record: refreshedRecord
+        let refreshedRecord: GrossMarginMonitorRecord;
+        if (fetched) {
+          refreshedRecord = await saveRefreshedMonitorRecord(record, fetched, logger.onTiming);
+        } else if (record.platform === "douyin" && douyinBatchAccessError) {
+          refreshedRecord = await saveFailedMonitorRecord(record, new Error(douyinBatchAccessError), logger.onTiming);
+        } else {
+          refreshedRecord = await refreshMonitorRecordSnapshot(record, logger.onTiming, options.signal);
+        }
+        progressChain = progressChain.then(async () => {
+          completed += 1;
+          await options.onProgress?.({
+            completed,
+            total: records.length,
+            record: refreshedRecord
+          });
         });
+        await progressChain;
         return refreshedRecord;
       }),
       { recordCount: records.length, concurrency }
@@ -439,7 +454,9 @@ function createMonitorRefreshLogger(action: string, meta: MonitorTimingMeta = {}
     meta: compactMonitorMeta(meta)
   });
 
+  const debugTimings = process.env.GROSS_MARGIN_REFRESH_DEBUG === "1";
   const onTiming: OpenCliTimingSink = (entry) => {
+    if (!debugTimings && entry.ok) return;
     logMonitorRefreshEvent("timing", {
       runId,
       action,

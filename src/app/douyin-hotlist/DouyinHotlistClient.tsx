@@ -74,7 +74,9 @@ function DouyinHotlistPageContent({ initialSnapshot }: { initialSnapshot?: Douyi
   const { startTask, loading: tasksLoading } = tasks;
   const { notify } = useFeedback();
   const initialWindowFilter = parseWindowFilter(searchParams.get("window"));
-  seedDouyinHotlist(initialSnapshot);
+  useEffect(() => {
+    seedDouyinHotlist(initialSnapshot);
+  }, [initialSnapshot]);
   const initialMatchedSnapshot =
     getCachedDouyinHotlist({ window: initialWindowFilter })
     ?? (initialSnapshot?.summary.windowKey === initialWindowFilter ? initialSnapshot : null);
@@ -170,7 +172,21 @@ function DouyinHotlistPageContent({ initialSnapshot }: { initialSnapshot?: Douyi
     setError("");
     try {
       const next = await getDouyinHotlist({ force: options.force, window: windowFilter });
-      if (loadRequestIdRef.current === requestId) setSnapshot(next);
+      if (loadRequestIdRef.current === requestId) {
+        setSnapshot((current) => (
+          current
+          && current.summary.windowKey === next.summary.windowKey
+          && current.summary.lastFullRefreshAt === next.summary.lastFullRefreshAt
+          && current.summary.lastFullRefreshAttemptAt === next.summary.lastFullRefreshAttemptAt
+          && current.groupRevision === next.groupRevision
+          && current.accounts.length === next.accounts.length
+          && current.items.length === next.items.length
+          && current.items[0]?.video.id === next.items[0]?.video.id
+          && current.items[0]?.heatScore === next.items[0]?.heatScore
+            ? current
+            : next
+        ));
+      }
       return next;
     } catch (err) {
       if (loadRequestIdRef.current === requestId) {
@@ -334,9 +350,15 @@ function DouyinHotlistPageContent({ initialSnapshot }: { initialSnapshot?: Douyi
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
 
+  const lastAutoCheckAtRef = useRef(0);
+
   useEffect(() => {
     const check = async (fromTimerOrVisibility = false) => {
       if (document.visibilityState !== "visible") return;
+      if (fromTimerOrVisibility && Date.now() - lastAutoCheckAtRef.current < HOTLIST_AUTO_REFRESH_CHECK_MS) {
+        return;
+      }
+      lastAutoCheckAtRef.current = Date.now();
       const current = fromTimerOrVisibility ? await loadHotlistRef.current() : (snapshotRef.current || await loadHotlistRef.current());
       if (!current?.accounts.length || document.visibilityState !== "visible") return;
       const lastCheck = Math.max(
@@ -497,7 +519,11 @@ function DouyinHotlistPageContent({ initialSnapshot }: { initialSnapshot?: Douyi
           {initialLoading ? (
             <HotlistLoadingRows />
           ) : visibleItems.length ? (
-            <HotlistTable items={visibleItems} showGlobalRank={Boolean(selectedAccount)} />
+            <HotlistTable
+              items={visibleItems}
+              resetKey={`${windowFilter}|${selectedGroupId}|${selectedAccountId}|${sortMode}`}
+              showGlobalRank={Boolean(selectedAccount)}
+            />
           ) : selectedGroup && !groupAccounts.length ? (
             <div className="hotlist-group-empty"><h3>这个分组还没有账号</h3><p className="subtle">添加监控账号后，这里会集中显示它们的视频。</p><button className="btn" type="button" onClick={() => setGroupEditor(selectedGroup.id)}>选择分组账号</button></div>
           ) : (

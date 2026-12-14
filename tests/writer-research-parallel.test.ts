@@ -57,9 +57,9 @@ test("快速检索：多对象一次搜索、并发合并、保留覆盖、失�
       assert.ok((requests[0].input as { content: string }[])[0].content.includes(subject), "不为提速丢弃对象");
     }
     for (const subject of subjects) assert.ok(prepared.variants[0].prepared.messages[1].content.includes(`${subject} 屏幕规格 1080p`));
-    assert.ok(progress.some(message => /最长 60 秒/.test(message)));
+    assert.ok(progress.some(message => /最长 45 秒/.test(message)));
     assert.equal("max_tool_calls" in requests[0], false, "兼容拒绝 max_tool_calls 的中转节点");
-    assert.equal(requests[0].max_output_tokens, 5000);
+    assert.equal(requests[0].max_output_tokens, 2200);
     assert.deepEqual(requests[0].reasoning, { effort: "low" });
     await prepareWriteCopyContext(input);
     assert.equal(requests.length, 1);
@@ -68,12 +68,18 @@ test("快速检索：多对象一次搜索、并发合并、保留覆盖、失�
     for (scenario of ["invalid", "no-tool", "empty", "incomplete", "cancel"]) {
       const before: number = requests.length;
       controller = new AbortController();
-      await assert.rejects(prepareWriteCopyContext({ ...input, prompt: `测试${scenario}` }, { signal: controller.signal }));
+      if (scenario === "cancel") {
+        await assert.rejects(prepareWriteCopyContext({ ...input, prompt: `测试${scenario}` }, { signal: controller.signal }));
+      } else {
+        const degraded = await prepareWriteCopyContext({ ...input, prompt: `测试${scenario}` }, { signal: controller.signal });
+        assert.ok(degraded.researchWarning, `${scenario} 场景自动降级并返回提示`);
+        assert.equal(degraded.research, "");
+      }
       assert.equal((await fs.readdir(cacheDir)).length, beforeCache, "失败、断流和取消均不缓存");
       assert.equal(requests.length - before, scenario === "incomplete" ? 2 : 1, "仅瞬时故障重试一次");
       if (scenario === "incomplete") {
         assert.equal("max_tool_calls" in requests.at(-1)!, false, "非流式重试也不发送不兼容参数");
-        assert.equal(requests.at(-1)?.max_output_tokens, 5000);
+        assert.equal(requests.at(-1)?.max_output_tokens, 2200);
       }
     }
     const cacheFile = (await fs.readdir(cacheDir))[0];

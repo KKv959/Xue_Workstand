@@ -1,22 +1,32 @@
 /**
  * 按输入顺序返回结果，并限制同时执行的任务数。
- * 与 Promise.all 一样，单项失败会立即向调用方传播；其他 worker 仍继续运行。
- * 取消由调用方的任务回调处理，此工具不替代资源锁或任务中心。
+ * 默认保留原有 Promise.all 语义（单项失败立即传播，其他 worker 继续执行）；
+ * 传入 { signal } 或 { stopOnError: true } 时可提前停止后续派发。
  */
 export async function mapWithConcurrency<T, R>(
   items: T[],
   concurrency: number,
-  run: (item: T, index: number) => Promise<R>
+  run: (item: T, index: number) => Promise<R>,
+  options: { signal?: AbortSignal; stopOnError?: boolean } = {}
 ): Promise<R[]> {
   const results = new Array<R>(items.length);
   let nextIndex = 0;
+  let failed = false;
   const workerCount = Math.min(Math.max(concurrency, 1), items.length);
   await Promise.all(
     Array.from({ length: workerCount }, async () => {
-      while (nextIndex < items.length) {
+      while (!(options.stopOnError && failed) && nextIndex < items.length) {
+        if (options.signal?.aborted) {
+          options.signal.throwIfAborted();
+        }
         const currentIndex = nextIndex;
         nextIndex += 1;
-        results[currentIndex] = await run(items[currentIndex], currentIndex);
+        try {
+          results[currentIndex] = await run(items[currentIndex], currentIndex);
+        } catch (error) {
+          failed = true;
+          throw error;
+        }
       }
     })
   );

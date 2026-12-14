@@ -31,7 +31,9 @@ import {
   type EngagementCommentResearch
 } from "./engagement-research";
 import { containsPlatformUserMention } from "./opencli-normalizers";
+import { extractEngagementResearchProjectName } from "./engagement-identity";
 import {
+  enrichEngagementRecordIdentity,
   getAccountSummary,
   getProjectSummary,
   readEngagementCache,
@@ -125,8 +127,9 @@ const ENGAGEMENT_SOURCE_CACHE_VERSION = "engagement-v3";
 const COMMENT_OUTPUT_REVIEW_BATCH_SIZE = 48;
 const COMMENT_GENERATION_BATCH_SIZE = 50;
 const COMMENT_SPLIT_THRESHOLD = 50;
-const COMMENT_GENERATION_CONCURRENCY = 1;
 const COMMENT_MODEL_CONCURRENCY = clampCount(Number.parseInt(process.env.ENGAGEMENT_MODEL_CONCURRENCY || "", 10), 1, 2, 2);
+// 默认保持 1，确保第 2 批能看到第 1 批已生成评论避免重复写同类梗；需要提速时可通过 ENGAGEMENT_COMMENT_CONCURRENCY=2 开启。
+const COMMENT_GENERATION_CONCURRENCY = clampCount(Number.parseInt(process.env.ENGAGEMENT_COMMENT_CONCURRENCY || "", 10), 1, 2, 1);
 const COMMENT_BATCH_VIBES = [
   "随口短反应、接台词玩梗、简短自嘲和情绪共鸣为主，多一句说完的短评，不要端着",
   "路人直觉、轻度观望/泼点冷水（如担心肝氪、实用性、实际效果或和同类差不多）以及同类联想为主，语气克制自然",
@@ -341,6 +344,8 @@ async function saveEngagementPassAssets(
     }));
   }
 
+  const resolvedProjectName = prepared.projectName
+    || extractEngagementResearchProjectName({ comments: savedComments });
   const record = prepared.existingRecord
     ? await updateEngagementRecord(prepared.existingRecord.id, (current) => {
         const targetCount = current.comments?.requestedCount || current.options.commentCount;
@@ -393,6 +398,7 @@ async function saveEngagementPassAssets(
           : current.danmaku;
         return {
           ...current,
+          projectName: current.projectName || resolvedProjectName,
           options: {
             ...current.options,
             generationMode: options.generationMode,
@@ -410,6 +416,7 @@ async function saveEngagementPassAssets(
         sourceType: prepared.sourceType,
         title: prepared.content.title,
         sourceAccountName: prepared.sourceAccountName,
+        projectName: resolvedProjectName,
         sourceUrl: prepared.sourceUrl,
         resolvedUrl: prepared.resolvedUrl,
         platform: prepared.platform,
@@ -438,7 +445,7 @@ async function saveEngagementPassAssets(
     draft = updatedDraft.targetType === "account" || updatedDraft.targetType === "project" ? updatedDraft : draft;
   }
 
-  return { draft, record };
+  return { draft, record: await enrichEngagementRecordIdentity(record) };
 }
 
 function getEngagementCountGaps(record: EngagementRecord) {
@@ -648,6 +655,7 @@ async function prepareEngagementSource(input: GenerateEngagementInput, options: 
   sourceUrl?: string;
   resolvedUrl?: string;
   sourceAccountName?: string;
+  projectName?: string;
   fallback?: boolean;
   fallbackReason?: string;
   cacheHits?: EngagementGenerationTimings["cacheHits"];
@@ -674,6 +682,7 @@ async function prepareEngagementSource(input: GenerateEngagementInput, options: 
       sourceUrl: existingRecord.sourceUrl,
       resolvedUrl: existingRecord.resolvedUrl,
       sourceAccountName: existingRecord.sourceAccountName,
+      projectName: existingRecord.projectName,
       cacheHits: []
     };
   }
@@ -693,6 +702,8 @@ async function prepareEngagementSource(input: GenerateEngagementInput, options: 
       platform,
       sourceType: "draft",
       draft,
+      sourceAccountName: draft.targetType === "account" ? draft.accountName : undefined,
+      projectName: draft.targetType === "project" ? draft.projectName : undefined,
       cacheHits: []
     };
   }
@@ -775,7 +786,7 @@ async function prepareEngagementSource(input: GenerateEngagementInput, options: 
 function normalizeEngagementOptions(input: EngagementOptions): NormalizedEngagementOptions {
   return {
     includeComments: input.includeComments ?? true,
-    commentCount: clampCount(input.commentCount ?? 50, 1, 200, 50),
+    commentCount: clampCount(input.commentCount ?? 50, 1, 300, 50),
     includeDanmaku: input.includeDanmaku ?? false,
     danmakuCount: clampCount(input.danmakuCount ?? 50, 1, 300, 50),
     generationMode: "research",
@@ -917,7 +928,7 @@ export async function generateComments(input: {
       const research = await buildEngagementCommentResearch({ fullText: generationSource.content, summary: "", topic: generationSource.title, subjects: [], keyFacts: [], discussionAngles: [], skepticalAngles: [], anchorTerms: [] }, { platform, excludedVideoIds: generationSource.excludedVideoIds, signal, onProgress: (message) => onProgress?.({ stage: "research", message, progress: 30 }) });
       const { cacheHit: _cacheHit, ...reference } = research;
       void _cacheHit;
-      state = commentPipelineCheckpointSchema.parse({ schemaVersion: 1, signature, referenceSignature: shortHash(JSON.stringify(reference)), updatedAt: nowIso(), research: reference, rounds: [], batches: [], exhausted: false });
+      state = commentPipelineCheckpointSchema.parse({ schemaVersion: 1, signature, referenceSignature: "pending", updatedAt: nowIso(), research: reference, rounds: [], batches: [], exhausted: false });
       state.referenceSignature = shortHash(JSON.stringify(state.research));
       await writeEngagementCache("pipeline", checkpointKey, state);
     }
@@ -1419,7 +1430,10 @@ async function generateDanmaku(
               { role: "user", content: buildDanmakuBatchPrompt(generationSource, styleProfile, requestedCount, batchIndex,
                 uniqueText([...excludedDanmaku, ...parsedTexts]).slice(-100)) }
             ], "low", {
-              policy: "danmaku", signal,
+              policy: "danmaku",
+              signal,
+              stream: true,
+              retryTransientFailure: true,
               onRetry: message => runOptions.onProgress?.({ stage: "generate", progress: 60, message })
             });
             throwIfAborted(signal);

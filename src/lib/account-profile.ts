@@ -1,3 +1,4 @@
+import { fetchBilibiliHttp } from "./bilibili-http";
 import { buildOpenCliBrowserArgs, parseJsonish, runOpenCli, withSharedOpenCliBrowserSession } from "./opencli-runtime";
 import { browserUserAgent, normalizeRemoteImageUrl } from "./platform-links";
 import type { Platform, Video } from "./types";
@@ -55,11 +56,14 @@ export function inferAccountAvatarFromCollectedData(videos: Video[], raw: unknow
 }
 
 async function fetchBilibiliAccountProfile(input: ResolveAccountProfileInput) {
-  const response = await fetch(`https://api.bilibili.com/x/web-interface/card?mid=${encodeURIComponent(input.uid)}&photo=true`, {
+  const signal = input.signal
+    ? AbortSignal.any([input.signal, AbortSignal.timeout(15_000)])
+    : AbortSignal.timeout(15_000);
+  const response = await fetchBilibiliHttp(`https://api.bilibili.com/x/web-interface/card?mid=${encodeURIComponent(input.uid)}&photo=true`, {
     headers: {
       "User-Agent": browserUserAgent()
     },
-    signal: input.signal
+    signal
   });
 
   if (!response.ok) {

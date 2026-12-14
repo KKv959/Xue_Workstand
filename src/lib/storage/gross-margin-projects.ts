@@ -2,9 +2,9 @@ import path from "path";
 import { getGrossMarginProjectMonth, parseWecomProjectSheet } from "../gross-margin-projects";
 import { fetchWecomSheetContent } from "../wecom-account-source";
 import { shortHash } from "../utils";
-import type { GrossMarginProjectSource } from "../types";
+import type { GrossMarginProjectOrder, GrossMarginProjectSource } from "../types";
 import { libraryRoot, normalizeStorageSegment } from "./core";
-import { readJsonFile, writeJsonFile } from "./fs";
+import { readJsonFile, storageFs as fs, writeJsonFile } from "./fs";
 import { withMutationLock } from "./mutation-lock";
 import { parseStoredRecord, versionStoredRecord } from "./schemas";
 
@@ -27,6 +27,28 @@ export async function getGrossMarginProjectSource(): Promise<GrossMarginProjectS
   const cached = parseStoredRecord<GrossMarginProjectSource>(target, raw, "gross-margin-project-cache");
   if (cached.month !== month) throw new Error("项目报价缓存月份不一致，请重新同步当月项目表。");
   return { ...cached, stale: !cached.fetchedAt || Date.now() - Date.parse(cached.fetchedAt) >= 5 * 60 * 1000 };
+}
+
+export async function getAllCachedGrossMarginProjectOrders(): Promise<GrossMarginProjectOrder[]> {
+  const dir = path.join(libraryRoot(), "gross-margin", "project-orders");
+  let files: string[];
+  try {
+    files = await fs.readdir(dir);
+  } catch {
+    return [];
+  }
+  const jsonFiles = files.filter((file) => file.endsWith(".json")).sort((left, right) => right.localeCompare(left));
+  const sources = await Promise.all(jsonFiles.map(async (file) => {
+    const target = path.join(dir, file);
+    const raw = await readJsonFile<unknown>(target).catch(() => null);
+    if (raw === null) return [];
+    try {
+      return parseStoredRecord<GrossMarginProjectSource>(target, raw, "gross-margin-project-cache").orders;
+    } catch {
+      return [];
+    }
+  }));
+  return sources.flat();
 }
 
 export async function syncGrossMarginProjectSource(options: { signal?: AbortSignal; onProgress: (attempt: number) => Promise<void> }) {

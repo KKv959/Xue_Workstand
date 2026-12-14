@@ -10,6 +10,8 @@ export type StorageDirent = {
 export type StorageStats = {
   size: number;
   mtimeMs: number;
+  ctimeMs?: number;
+  ino?: number;
   mtime: Date;
   isFile(): boolean;
   isDirectory(): boolean;

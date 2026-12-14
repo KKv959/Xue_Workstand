@@ -2,11 +2,62 @@
 /* eslint-disable @next/next/no-img-element -- Saved local image results. */
 import { useEffect, useRef, useState } from "react";
 import { Download, Copy, Check, RotateCcw, Pencil, ImagePlus, LoaderCircle, Trash2 } from "lucide-react";
-import { getCachedImageGenerationRecord, getImageGenerationRecord } from "@/lib/client";
+import { getCachedImageGenerationRecord, getImageGenerationRecord, getImageGenerationRecordsBatch } from "@/lib/client";
 import { imagePromptLabel } from "@/lib/image-mentions";
 import { imageModelLabel } from "@/lib/image-profile-options";
 import type { JobListItem } from "@/lib/types";
 import { imageFileUrl, type ImageFile, type ImageGenerationRecord, type ImageGenerationSummary } from "@/lib/image-generation-types";
+
+type ImageDetailWaiter = {
+  resolve: (data: { record: ImageGenerationRecord; references: ImageFile[] }) => void;
+  reject: (reason: unknown) => void;
+};
+const pendingDetailWaiters = new Map<string, ImageDetailWaiter[]>();
+let pendingDetailTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushImageRecordDetailBatch() {
+  pendingDetailTimer = null;
+  const batchIds = [...pendingDetailWaiters.keys()];
+  if (!batchIds.length) return;
+  const waitersById = new Map(pendingDetailWaiters);
+  pendingDetailWaiters.clear();
+
+  const request = batchIds.length === 1
+    ? getImageGenerationRecord(batchIds[0]).then((item) => [item])
+    : getImageGenerationRecordsBatch(batchIds);
+
+  void request.then((items) => {
+    const byId = new Map(items.map((item) => [item.record.id, item]));
+    for (const id of batchIds) {
+      const data = byId.get(id);
+      const waiters = waitersById.get(id) || [];
+      if (data) {
+        waiters.forEach((waiter) => waiter.resolve(data));
+      } else {
+        const missing = new Error("生图记录尚未保存或不存在，请稍后刷新。");
+        waiters.forEach((waiter) => waiter.reject(missing));
+      }
+    }
+  }).catch((error) => {
+    for (const id of batchIds) {
+      const waiters = waitersById.get(id) || [];
+      waiters.forEach((waiter) => waiter.reject(error));
+    }
+  });
+}
+
+function requestBatchedImageRecordDetail(id: string) {
+  const cached = getCachedImageGenerationRecord(id);
+  if (cached) return Promise.resolve(cached);
+  return new Promise<{ record: ImageGenerationRecord; references: ImageFile[] }>((resolve, reject) => {
+    const list = pendingDetailWaiters.get(id) || [];
+    list.push({ resolve, reject });
+    pendingDetailWaiters.set(id, list);
+    if (!pendingDetailTimer) {
+      pendingDetailTimer = setTimeout(flushImageRecordDetailBatch, 40);
+    }
+  });
+}
 
 type ResultProps = { deleting: boolean; onDelete: (id: string) => void; onImagesAvailable: (id: string, images: ImageFile[]) => void; record: ImageGenerationRecord | null; onPreview: (image: ImageFile, recordId?: string) => void; onReproduce: (id: string) => void; onReference: (images: ImageFile[]) => void; disabled: boolean; onDragImage: (image: ImageFile | null) => void; previewOpen: boolean };
 function ResultImage({ image, onPreview, onDragImage, previewOpen }: Pick<ResultProps, "onPreview" | "onDragImage" | "previewOpen"> & { image: ImageFile }) {
@@ -46,7 +97,7 @@ function ResultGroup({ summary, record, task, onImagesAvailable, ...props }: Res
     const observer = new IntersectionObserver((entries) => {
       if (!entries.some((entry) => entry.isIntersecting)) return;
       observer.disconnect();
-      void getImageGenerationRecord(summary.id).then((data) => { if (alive) { setDetail(data.record); setError(""); } }).catch((reason) => { if (alive) setError(reason instanceof Error ? reason.message : "图片读取失败，请刷新重试。"); });
+      void requestBatchedImageRecordDetail(summary.id).then((data) => { if (alive) { setDetail(data.record); setError(""); } }).catch((reason) => { if (alive) setError(reason instanceof Error ? reason.message : "图片读取失败，请刷新重试。"); });
     }, { rootMargin: "100px" });
     if (container.current) observer.observe(container.current);
     return () => { alive = false; observer.disconnect(); };

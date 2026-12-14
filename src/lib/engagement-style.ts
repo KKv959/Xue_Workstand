@@ -141,7 +141,10 @@ const PRESET_LENGTHS: Record<EngagementStyleChannel, EngagementStyleProfile["len
   bilibili_danmaku: { p25: 7, median: 13, p75: 21 }
 };
 
-let corpusCache: { expiresAt: number; value: LocalStyleCorpus } | null = null;
+const globalStyleCorpus = globalThis as typeof globalThis & {
+  __styleWorkbenchEngagementCorpusCache?: { root: string; expiresAt: number; value: LocalStyleCorpus } | null;
+  __styleWorkbenchEngagementCorpusInFlight?: { root: string; promise: Promise<LocalStyleCorpus> } | null;
+};
 
 export function commentStyleChannel(platform: Platform | "unknown"): Extract<EngagementStyleChannel, `${string}_comment`> {
   return platform === "bilibili" ? "bilibili_comment" : "douyin_comment";
@@ -298,22 +301,40 @@ export function classifyEngagementCommentIntent(value: string): EngagementCommen
 }
 
 async function loadLocalStyleCorpus() {
-  if (corpusCache && corpusCache.expiresAt > Date.now()) return corpusCache.value;
   const root = libraryRoot();
-  const value: LocalStyleCorpus = {
-    douyin_comment: [],
-    bilibili_comment: [],
-    bilibili_danmaku: []
-  };
-  await collectJsonSamples(path.join(root, "douyin"), "douyin", value);
-  await collectJsonSamples(path.join(root, "bilibili"), "bilibili", value);
-  await collectJsonSamples(path.join(root, "douyin-hotlist", "accounts"), "unknown", value);
-  await collectBenchmarkSamples(root, value);
-  for (const channel of Object.keys(value) as EngagementStyleChannel[]) {
-    value[channel] = uniqueStyleSamples(value[channel]).slice(0, STYLE_CORPUS_LIMIT);
-  }
-  corpusCache = { expiresAt: Date.now() + STYLE_CORPUS_CACHE_MS, value };
-  return value;
+  const cached = globalStyleCorpus.__styleWorkbenchEngagementCorpusCache;
+  if (cached && cached.root === root && cached.expiresAt > Date.now()) return cached.value;
+  const inFlight = globalStyleCorpus.__styleWorkbenchEngagementCorpusInFlight;
+  if (inFlight && inFlight.root === root) return inFlight.promise;
+
+  const promise = (async () => {
+    const value: LocalStyleCorpus = {
+      douyin_comment: [],
+      bilibili_comment: [],
+      bilibili_danmaku: []
+    };
+    await Promise.all([
+      collectJsonSamples(path.join(root, "douyin"), "douyin", value),
+      collectJsonSamples(path.join(root, "bilibili"), "bilibili", value),
+      collectJsonSamples(path.join(root, "douyin-hotlist", "accounts"), "unknown", value),
+      collectBenchmarkSamples(root, value)
+    ]);
+    for (const channel of Object.keys(value) as EngagementStyleChannel[]) {
+      value[channel] = uniqueStyleSamples(value[channel]).slice(0, STYLE_CORPUS_LIMIT);
+    }
+    globalStyleCorpus.__styleWorkbenchEngagementCorpusCache = {
+      root,
+      expiresAt: Date.now() + STYLE_CORPUS_CACHE_MS,
+      value
+    };
+    return value;
+  })().finally(() => {
+    if (globalStyleCorpus.__styleWorkbenchEngagementCorpusInFlight?.promise === promise) {
+      globalStyleCorpus.__styleWorkbenchEngagementCorpusInFlight = null;
+    }
+  });
+  globalStyleCorpus.__styleWorkbenchEngagementCorpusInFlight = { root, promise };
+  return promise;
 }
 
 async function collectJsonSamples(

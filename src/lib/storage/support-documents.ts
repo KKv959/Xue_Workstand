@@ -1,7 +1,7 @@
 import { createHash } from "crypto";
 import path from "path";
 import { libraryRoot, normalizeStorageSegment } from "./core";
-import { readJsonFile, writeJsonFile } from "./fs";
+import { readJsonFile, storageFs as fs, writeJsonFile } from "./fs";
 import { parseStoredRecord, versionStoredRecord } from "./schemas";
 
 export type SupportDocumentCacheRecord = {
@@ -15,6 +15,23 @@ export type SupportDocumentCacheRecord = {
 };
 
 const SUPPORT_DOCUMENT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const SUPPORT_DOCUMENT_GC_INTERVAL_MS = 30 * 60 * 1000;
+let lastSupportDocumentGcAt = 0;
+
+async function pruneExpiredSupportDocumentCache(dir: string) {
+  const now = Date.now();
+  if (now - lastSupportDocumentGcAt < SUPPORT_DOCUMENT_GC_INTERVAL_MS) return;
+  lastSupportDocumentGcAt = now;
+  const files = await fs.readdir(dir).catch(() => [] as string[]);
+  for (const file of files) {
+    if (!file.endsWith(".json")) continue;
+    const target = path.join(dir, file);
+    const stat = await fs.stat(target).catch(() => null);
+    if (stat && now - stat.mtimeMs > SUPPORT_DOCUMENT_CACHE_TTL_MS * 2) {
+      await fs.rm(target, { force: true }).catch(() => undefined);
+    }
+  }
+}
 
 export async function readSupportDocumentCache(url: string) {
   const normalizedUrl = normalizeSupportDocumentCacheUrl(url);
@@ -51,6 +68,7 @@ export async function writeSupportDocumentCache(
   });
   const parsed = parseStoredRecord<SupportDocumentCacheRecord>(target, versioned, "support-document-cache");
   await writeJsonFile(target, parsed);
+  void pruneExpiredSupportDocumentCache(path.dirname(target)).catch(() => undefined);
   return parsed;
 }
 

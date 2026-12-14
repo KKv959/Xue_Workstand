@@ -46,8 +46,8 @@ export function WriterReferencePicker({
     return option ? [option] : [];
   });
   const summary = selectedOptions.length > 1
-    ? `已选 ${selectedOptions.length} 个风格 · 分别生成`
-    : selectedOptions[0]?.label || "选择参考风格";
+    ? `已选 ${selectedOptions.length} 个账号 · 并发出稿`
+    : selectedOptions[0]?.label || "选择参考账号";
 
   const toggleReference = (option: ReferenceOption) => {
     const accountReferences = references.filter((reference) => reference.targetType === "account");
@@ -59,31 +59,46 @@ export function WriterReferencePicker({
       : [...accountReferences, option.reference]);
   };
 
+  const selectOnly = (option: ReferenceOption) => {
+    if (option.unavailable) return;
+    onChange([option.reference]);
+  };
+
   const renderGroup = (label: string, group: ReferenceOption[]) => group.length ? (
     <section className="writer-reference-picker-group">
       <strong>{label}</strong>
       {group.map((option) => {
         const selected = selectedKeys.includes(option.key);
         return (
-          <button
-            aria-selected={selected}
-            className={`writer-reference-option ${option.unavailable ? "is-unavailable" : ""}`}
-            disabled={option.unavailable ? !selected : !selected && references.filter((reference) => reference.targetType === "account").length >= MAX_CONCURRENT_STYLES}
-            key={option.key}
-            onClick={() => toggleReference(option)}
-            role="option"
-            title={option.unavailable ? "风格卡还是占位内容，先在资料库生成" : undefined}
-            type="button"
-          >
-            <span className={`writer-reference-check ${selected ? "selected" : ""}`} aria-hidden="true">
-              {selected ? <Check size={13} /> : null}
-            </span>
-            <span className="writer-reference-option-copy">
-              <span>{option.label}</span>
-              <small>{option.meta}</small>
-            </span>
-            {selected ? <em>独立成稿</em> : null}
-          </button>
+          <div className={`writer-reference-option-row ${option.unavailable ? "is-unavailable" : ""}`} key={option.key}>
+            <button
+              aria-selected={selected}
+              className={`writer-reference-option ${option.unavailable ? "is-unavailable" : ""}`}
+              disabled={option.unavailable ? !selected : !selected && references.filter((reference) => reference.targetType === "account").length >= MAX_CONCURRENT_STYLES}
+              onClick={() => toggleReference(option)}
+              role="option"
+              title={option.unavailable ? "风格卡还是占位内容，先在资料库生成" : undefined}
+              type="button"
+            >
+              <span className={`writer-reference-check ${selected ? "selected" : ""}`} aria-hidden="true">
+                {selected ? <Check size={13} /> : null}
+              </span>
+              <span className="writer-reference-option-copy">
+                <span>{option.label}</span>
+                <small>{option.meta}</small>
+              </span>
+            </button>
+            {!option.unavailable && (selectedOptions.length > 1 || !selected) ? (
+              <button
+                className="writer-reference-only-btn"
+                onClick={() => selectOnly(option)}
+                title={`仅切换为「${option.label}」单账号对话`}
+                type="button"
+              >
+                仅选
+              </button>
+            ) : null}
+          </div>
         );
       })}
     </section>
@@ -107,7 +122,7 @@ export function WriterReferencePicker({
             <div aria-label="账号风格" aria-multiselectable="true" role="listbox">
               {renderGroup("账号风格", options.filter((option) => option.reference.targetType === "account"))}
             </div>
-            <p>最多选 8 个账号，每个风格单独生成一篇。</p>
+            <p>选 1 个账号进入多轮对话写作；勾选 2—8 个账号并发独立出稿。</p>
           </Dialog>
         </WorkbenchSelectPopover>
       </DialogTrigger>

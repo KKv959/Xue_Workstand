@@ -9,7 +9,6 @@
   width: min(100%, var(--workbench-page-max-width));
   align-content: start;
   gap: var(--workbench-page-gap);
-  animation: page-content-enter var(--motion-slow) var(--ease-apple) both;
 }
 
 .page-header {

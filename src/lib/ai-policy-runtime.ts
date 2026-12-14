@@ -11,11 +11,17 @@ export async function resolveAiPolicy(id: AiPolicyId): Promise<AiPolicyValue> {
 export async function applyAiPolicy(configs: ChatRuntimeConfig[], id?: AiPolicyId) {
   if (!id) return configs;
   const policy = await resolveAiPolicy(id);
-  return configs.map((config) => ({
-    ...config,
-    model: policy.model || config.model,
-    ...(policy.effort === "default" ? {} : { reasoningEffort: policy.effort, chatCompletionReasoningEffort: policy.effort })
-  }));
+  const primaryModel = configs.find((config) => config.role === "primary")?.model;
+  return configs.map((config) => {
+    // 备用节点若配置了与主节点不同的独立模型名，保留其自身模型以支持跨厂商容灾。
+    const keepFallbackModel =
+      config.role === "fallback" && Boolean(config.model) && Boolean(primaryModel) && config.model !== primaryModel;
+    return {
+      ...config,
+      model: keepFallbackModel ? config.model : (policy.model || config.model),
+      ...(policy.effort === "default" ? {} : { reasoningEffort: policy.effort, chatCompletionReasoningEffort: policy.effort })
+    };
+  });
 }
 export async function aiPolicySignature(ids: AiPolicyId[]) {
   const settings = await readAiSettings();

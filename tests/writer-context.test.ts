@@ -50,17 +50,19 @@ const analysisForTranscript = (transcript: string, description = "先进入事�
 };
 const plan = (id = "event"): WriterPlan => ({ task, selected: [{ id, reason: "活动用途相符，借鉴现场切入" }], applicableStyle: ["先讲具体活动，再解释规则"], notes: [] });
 
-test("风格学习保留老版深度分析，不恢复旧结构化格式", () => {
+test("风格学习保持精炼高辨识度分析，不恢复旧结构化格式", () => {
   const samplePrompt = styleAnalysisInstruction();
   const cardPrompt = styleCardInstruction();
-  assert.match(samplePrompt, /具体、深入/);
+  assert.match(samplePrompt, /紧凑、具体/);
   assert.match(samplePrompt, /从素材里发现角度/);
   assert.match(samplePrompt, /观众已有的认识和情绪/);
   assert.doesNotMatch(samplePrompt, /用一段自然的话概括|purposes|narrative|moves|limitations/);
   assert.match(cardPrompt, /作者的创作方法/);
-  assert.match(cardPrompt, /观众的理解怎么变化/);
-  assert.match(cardPrompt, /3000—4500/);
-  assert.match(cardPrompt, /只能逐字复制每篇“可引用原句”/);
+  assert.match(cardPrompt, /观众的理解和情绪怎么变化/);
+  assert.match(cardPrompt, /外部素材与商单重构打法/);
+  assert.match(cardPrompt, /开头前 5 秒必杀结构/);
+  assert.match(cardPrompt, /1800—2600/);
+  assert.match(cardPrompt, /只能逐字复制/);
   assert.doesNotMatch(cardPrompt, /简单标明场景/);
 });
 
@@ -144,15 +146,15 @@ test("旧模板占位风格卡被识别为未生成，且不能出稿", async ()
   });
 });
 
-test("逐篇分析后汇总成卡，写稿只拿卡片与本次素材", async () => {
+test("逐篇分析后汇总成卡，写稿自动载入代表原稿与风格卡且不额外调用模型", async () => {
   await fixture(async ({ account, requests, setReply }) => {
     await saveVideos(account, [video(account, "mixed", "景区奇怪现象", 10)]);
     await saveTranscript({ platform: account.platform, accountId: account.id, videoId: "mixed", text: mixedEventText, source: "manual" });
     setReply(() => JSON.stringify(mixedEventEvidence));
     const prepared = await prepareWriteCopyContext({ platform: account.platform, accountId: account.id, mode: "rewrite", prompt: inputText, sourceText: inputText });
     assert.equal(requests.length, 0, "直接写作准备不调用模型");
-    assert.ok(!prepared.messages[1].content.includes(JSON.stringify(mixedEventText).slice(1, -1)), "写稿不再读取或选取原作");
-    assert.deepEqual(prepared.draftBase?.writerContext?.samples, []);
+    assert.ok(prepared.messages[1].content.includes(mixedEventText), "写稿以纯文本携带博主真实原稿参考");
+    assert.equal(prepared.draftBase?.writerContext?.samples.length, 1);
     assert.equal(prepared.draftBase?.writerContext?.plan, null, "不再把资料拆成规则计划");
     const context = await prepareAccountStyleContext(account.platform, account.id);
     const style = styleCard("mixed", eventBefore).replace("## 使用边界", `[[mixed]]「${eventAfter}」\n## 使用边界`);
@@ -181,7 +183,7 @@ test("风格学习完整读取全部转写，保留长原文与长卡，低热�
     await completePreparedAccountStyle(context, { text: detailedStyle, model: "fixture", ok: true, fallback: false });
     assert.equal((await readStyle(account.platform, account.id)).trim(), detailedStyle.trim(), "详细风格卡不截短");
     const writing = await prepareWriteCopyContext({ platform: account.platform, accountId: account.id, mode: "topic", prompt: "写新素材" });
-    assert.ok(writing.messages[1].content.includes(JSON.stringify(detailedStyle.trim()).slice(1, -1)), "详细风格卡完整传给写作模型");
+    assert.ok(writing.messages[1].content.includes(detailedStyle.trim()), "详细风格卡以干净 Markdown 完整传给写作模型");
     assert.ok((await prepareAccountStyleContext(account.platform, account.id)).cachedStyle);
     await saveTranscript({ platform: account.platform, accountId: account.id, videoId: originals[11].id, text: originals[11].text + "新的收尾。", source: "manual" });
     assert.equal((await prepareAccountStyleContext(account.platform, account.id)).cachedStyle, undefined);
@@ -189,7 +191,7 @@ test("风格学习完整读取全部转写，保留长原文与长卡，低热�
   });
 });
 
-test("风格快照保存与续改保持原风格，写稿不额外读取原作", async () => {
+test("风格快照保存与续改保持原风格，初稿自动载入代表原稿且续改复用快照", async () => {
   await fixture(async ({ account, requests, setReply, root }) => {
     const samples = [
       { id: "hot", title: "争议周报", transcript: "本周争议发生反转，这类说法必须先核实。", views: 100000 },
@@ -209,12 +211,12 @@ test("风格快照保存与续改保持原风格，写稿不额外读取原作",
     const input = { platform: account.platform, accountId: account.id, mode: "rewrite" as const, prompt: inputText, sourceText: inputText };
     const prepared = await prepareWriteCopyContext(input);
     assert.equal(requests.length, 0);
-    assert.ok(!prepared.messages[1].content.includes(quote));
+    assert.ok(prepared.messages[1].content.includes(quote), "本地按需选出代表原稿，不额外调用模型");
     assert.doesNotMatch(prepared.messages[1].content, /未启用联网|未提供支持文档|交付前只做/);
     const reference = prepared.draftBase?.styleRefs?.[0];
     assert.ok(reference?.targetType === "account");
-    assert.equal(reference.videoIds, undefined, "写稿不选取或引用原作");
-    assert.deepEqual(prepared.writerContext?.samples, []);
+    assert.ok(reference.videoIds && reference.videoIds.length > 0, "记录本次参考的真实原稿ID");
+    assert.ok((prepared.writerContext?.samples.length || 0) > 0);
     await prepareWriteCopyContext(input);
     assert.equal(requests.length, 0, "重复写作准备也不调用模型");
     const shortResult = await completePreparedWriteCopy({ prepared, save: false, result: { text: "联名", model: "test", ok: true, fallback: false } });

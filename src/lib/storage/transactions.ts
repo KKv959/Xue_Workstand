@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from "crypto";
 import path from "path";
+import { mapWithConcurrency } from "../concurrency";
 import { libraryRoot, normalizeStorageSegment, toLibraryRelativePath } from "./core";
 import { fileExists, readJsonFile, storageFs as fs, writeFileAtomic, writeJsonFile } from "./fs";
 import type { LibraryTrashOperation } from "../types";
 
 type RecoverableLibraryMutationOptions<T> = {
   kind: string;
-  targets: string[];
+  targets?: string[];
   backupTargets?: string[];
+  resolveTargets?: () => Promise<{ targets: string[]; backupTargets?: string[] }>;
   run: () => Promise<T>;
 };
 
@@ -35,11 +37,11 @@ export async function runRecoverableLibraryMutation<T>(
 
 export async function listLibraryTrashOperations() {
   await fs.mkdir(trashRoot(), { recursive: true });
-  const entries = await fs.readdirEntries(trashRoot()).catch(() => []);
-  const operations = await Promise.all(
-    entries
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => readJsonFile<LibraryTrashOperation>(manifestPath(entry.name)))
+  const entries = (await fs.readdirEntries(trashRoot()).catch(() => [])).filter((entry) => entry.isDirectory());
+  const operations = await mapWithConcurrency(
+    entries,
+    12,
+    (entry) => readJsonFile<LibraryTrashOperation>(manifestPath(entry.name))
   );
   return operations
     .filter((operation): operation is LibraryTrashOperation => Boolean(operation))
@@ -75,8 +77,11 @@ async function runRecoverableLibraryMutationUnlocked<T>(
 ): Promise<{ result: T; operation: LibraryTrashOperation }> {
   const id = createOperationId(options.kind);
   const base = operationPath(id);
-  const targets = await resolveMutationTargets(options.targets);
-  const backups = await createMutationBackups(base, options.backupTargets || [], targets.map((target) => target.absolutePath));
+  const resolvedInput = options.resolveTargets
+    ? await options.resolveTargets()
+    : { targets: options.targets || [], backupTargets: options.backupTargets || [] };
+  const targets = await resolveMutationTargets(resolvedInput.targets);
+  const backups = await createMutationBackups(base, resolvedInput.backupTargets || [], targets.map((target) => target.absolutePath));
   let manifest: LibraryTrashOperation = {
     version: 1,
     id,

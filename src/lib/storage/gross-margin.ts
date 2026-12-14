@@ -25,6 +25,7 @@ import {
 } from "../gross-margin-template";
 import { nowIso, safeSegment, shortHash } from "../utils";
 import { fileExists, readJsonFile, storageFs as fs, writeJsonFile } from "./fs";
+import { createFileStatCache, type FileStatCache } from "./file-cache";
 import { libraryRoot, normalizeStorageSegment } from "./core";
 import { runRecoverableLibraryMutation } from "./transactions";
 import { resolveGrossMarginAccounts } from "../wecom-account-source";
@@ -33,10 +34,34 @@ import { parseStoredRecord, storedRecordKind, versionStoredRecord } from "./sche
 const grossMarginTablePlatforms = ["douyin", "bilibili"] as const;
 const grossMarginServices = ["play", "like", "douPlus", "coin", "comment", "share", "favorite", "danmaku", "blueLink", "mustFire"] as const;
 const maxGrossMarginPlaySamples = 180;
+const viewPlaySampleWindowMs = 26 * 60 * 60 * 1000;
 const globalGrossMarginStorage = globalThis as typeof globalThis & {
   __styleWorkbenchGrossMarginMonitorRecordQueues?: Map<string, Promise<unknown>>;
+  __styleWorkbenchGrossMarginMonitorRecordCache?: FileStatCache<GrossMarginMonitorRecord>;
 };
 const grossMarginMonitorRecordQueues = globalGrossMarginStorage.__styleWorkbenchGrossMarginMonitorRecordQueues ||= new Map<string, Promise<unknown>>();
+const grossMarginMonitorRecordCache = globalGrossMarginStorage.__styleWorkbenchGrossMarginMonitorRecordCache ||= createFileStatCache<GrossMarginMonitorRecord>(500);
+
+/** 视图仅需近 24h 窗口（含 2h 缓冲）与最近 2 个采样点计算增速，磁盘仍保留完整历史。 */
+export function trimGrossMarginPlaySamplesForView(
+  samples: GrossMarginMonitorPlaySample[] | undefined,
+  now = Date.now()
+): GrossMarginMonitorPlaySample[] | undefined {
+  if (!samples?.length) return undefined;
+  const cutoff = now - viewPlaySampleWindowMs;
+  const kept = new Map<string, GrossMarginMonitorPlaySample>();
+  for (const sample of samples) {
+    const time = Date.parse(sample.capturedAt);
+    if (Number.isFinite(time) && time >= cutoff) {
+      kept.set(`${sample.capturedAt}|${sample.value}|${sample.source}`, sample);
+    }
+  }
+  for (const sample of samples.slice(-2)) {
+    kept.set(`${sample.capturedAt}|${sample.value}|${sample.source}`, sample);
+  }
+  const result = [...kept.values()].sort((left, right) => Date.parse(left.capturedAt) - Date.parse(right.capturedAt));
+  return result.length ? result : undefined;
+}
 
 function grossMarginPath() {
   return path.join(libraryRoot(), "gross-margin");
@@ -132,14 +157,20 @@ async function writeJson(target: string, value: unknown) {
 
 export async function getGrossMarginLibrary(options: { refreshAccounts?: boolean; cachedAccountsOnly?: boolean } = {}): Promise<GrossMarginLibrary> {
   await ensureGrossMarginDirs();
-  const tables = await Promise.all(
-    grossMarginTablePlatforms.map(async (platform) => {
-      const table = await readJson<GrossMarginPriceTable>(grossMarginPriceTablePath(platform));
-      return normalizeGrossMarginPriceTable(platform, table);
-    })
-  );
-  const templates = await Promise.all(grossMarginTablePlatforms.map((platform) => getGrossMarginReviewTemplate(platform)));
-  const [rawRecords, mustFireRows, projectSource] = await Promise.all([getGrossMarginMonitorRecords(), getMustFireRows(), getGrossMarginProjectSource()]);
+  const [tables, templates, rawRecords, mustFireRows, projectSource, localAccounts, persistedAccountSource] = await Promise.all([
+    Promise.all(
+      grossMarginTablePlatforms.map(async (platform) => {
+        const table = await readJson<GrossMarginPriceTable>(grossMarginPriceTablePath(platform));
+        return normalizeGrossMarginPriceTable(platform, table);
+      })
+    ),
+    Promise.all(grossMarginTablePlatforms.map((platform) => getGrossMarginReviewTemplate(platform))),
+    getGrossMarginMonitorRecords(),
+    getMustFireRows(),
+    getGrossMarginProjectSource(),
+    readJson<GrossMarginAccountPrice[]>(grossMarginAccountsPath()),
+    readJson<import("../wecom-account-source").AccountSourceResult>(grossMarginWecomAccountsCachePath())
+  ]);
   const ordersByAccount = new Map<string, typeof projectSource.orders>();
   for (const order of projectSource.orders) {
     const key = `${order.platform}:${normalizeGrossMarginAccountName(order.accountName)}`;
@@ -154,22 +185,20 @@ export async function getGrossMarginLibrary(options: { refreshAccounts?: boolean
     list.push(row);
     mustFireByAccount.set(key, list);
   }
+  const viewNow = Date.now();
   const monitorRecords = rawRecords.map(record => {
+    const viewSamples = trimGrossMarginPlaySamplesForView(record.playSamples, viewNow);
     const normalizedAccount = normalizeGrossMarginAccountName(record.accountName);
     const accountOrders = ordersByAccount.get(`${record.platform}:${normalizedAccount}`) || [];
     const accountMustFireRows = record.platform === "bilibili" ? (mustFireByAccount.get(normalizedAccount) || []) : [];
     const amount = accountMustFireRows.length
       ? matchMustFire(record, accountMustFireRows, getGrossMarginMonitorProjectName(record, accountOrders))
       : undefined;
-    if (amount === undefined) return record;
+    if (amount === undefined) return { ...record, playSamples: viewSamples };
     const currentStats = { ...record.currentStats, mustFire: amount };
     const metrics = buildGrossMarginMonitorMetrics(record.platform, record.targetStats, currentStats);
-    return { ...record, currentStats, metrics, maxDifferencePercent: metrics.reduce((max, metric) => Math.max(max, metric.differencePercent), 0), highRisk: metrics.some(metric => metric.highRisk) };
+    return { ...record, playSamples: viewSamples, currentStats, metrics, maxDifferencePercent: metrics.reduce((max, metric) => Math.max(max, metric.differencePercent), 0), highRisk: metrics.some(metric => metric.highRisk) };
   });
-  const [localAccounts, persistedAccountSource] = await Promise.all([
-    readJson<GrossMarginAccountPrice[]>(grossMarginAccountsPath()),
-    readJson<import("../wecom-account-source").AccountSourceResult>(grossMarginWecomAccountsCachePath())
-  ]);
   const accountSource = await resolveGrossMarginAccounts(localAccounts || [], {
     persisted: persistedAccountSource,
     refresh: options.refreshAccounts,
@@ -204,18 +233,20 @@ export async function getGrossMarginReviewTemplate(
 
 export async function getGrossMarginMonitorRecords() {
   await ensureGrossMarginDirs();
-  const files = await fs.readdir(grossMarginMonitorRecordsPath());
+  const dir = grossMarginMonitorRecordsPath();
+  const files = await fs.readdir(dir);
+  const targets = files.filter((file) => file.endsWith(".json")).map((file) => path.join(dir, file));
+  grossMarginMonitorRecordCache.pruneWithin(`${dir}${path.sep}`, new Set(targets));
   const records = (
-    await mapWithConcurrency(
-      files.filter((file) => file.endsWith(".json")),
-      12,
-      (file) => readJson<GrossMarginMonitorRecord>(path.join(grossMarginMonitorRecordsPath(), file))
+    await mapWithConcurrency(targets, 24, (target) =>
+      grossMarginMonitorRecordCache.read(target, async () => {
+        const record = await readJson<GrossMarginMonitorRecord>(target);
+        return record ? normalizeGrossMarginMonitorRecord(record) : null;
+      })
     )
   ).filter(Boolean) as GrossMarginMonitorRecord[];
 
-  return records
-    .map(normalizeGrossMarginMonitorRecord)
-    .sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt));
+  return records.sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt));
 }
 
 export async function upsertGrossMarginMonitorRecord(input: {
@@ -348,54 +379,58 @@ export async function saveGrossMarginPriceTable(input: {
   platform: GrossMarginPriceTable["platform"];
   items: GrossMarginPriceTableSaveItem[];
 }) {
-  await ensureGrossMarginDirs();
   const platform = normalizeGrossMarginPlatform(input.platform);
-  const now = nowIso();
-  const current = normalizeGrossMarginPriceTable(platform, await readJson<GrossMarginPriceTable>(grossMarginPriceTablePath(platform)));
-  const byId = new Map(current.items.map((item) => [item.id, item]));
+  return withMutationLock(grossMarginMonitorRecordQueues, `price-table:${platform}`, async () => {
+    await ensureGrossMarginDirs();
+    const now = nowIso();
+    const current = normalizeGrossMarginPriceTable(platform, await readJson<GrossMarginPriceTable>(grossMarginPriceTablePath(platform)));
+    const byId = new Map(current.items.map((item) => [item.id, item]));
 
-  for (const incoming of input.items) {
-    const service = normalizeGrossMarginService(incoming.service);
-    const id = normalizeStorageSegment(incoming.id, "单价项 ID");
-    const currentItem = byId.get(id);
-    byId.set(id, {
-      id,
-      service,
-      name: incoming.name.trim() || formatGrossMarginServiceName(service),
-      unitPrice: normalizeGrossMarginUnitPrice(incoming.unitPrice),
-      quantityUnit: normalizeGrossMarginQuantityUnit(incoming.quantityUnit),
-      minimumQuantity: normalizeIncomingGrossMarginMinimumQuantity(incoming, currentItem),
-      note: incoming.note?.trim() || undefined,
-      active: incoming.active ?? currentItem?.active ?? true,
+    for (const incoming of input.items) {
+      const service = normalizeGrossMarginService(incoming.service);
+      const id = normalizeStorageSegment(incoming.id, "单价项 ID");
+      const currentItem = byId.get(id);
+      byId.set(id, {
+        id,
+        service,
+        name: incoming.name.trim() || formatGrossMarginServiceName(service),
+        unitPrice: normalizeGrossMarginUnitPrice(incoming.unitPrice),
+        quantityUnit: normalizeGrossMarginQuantityUnit(incoming.quantityUnit),
+        minimumQuantity: normalizeIncomingGrossMarginMinimumQuantity(incoming, currentItem),
+        note: incoming.note?.trim() || undefined,
+        active: incoming.active ?? currentItem?.active ?? true,
+        updatedAt: now
+      });
+    }
+
+    const table = normalizeGrossMarginPriceTable(platform, {
+      platform,
+      items: [...byId.values()],
       updatedAt: now
     });
-  }
 
-  const table = normalizeGrossMarginPriceTable(platform, {
-    platform,
-    items: [...byId.values()],
-    updatedAt: now
+    await writeJson(grossMarginPriceTablePath(platform), table);
+    return table;
   });
-
-  await writeJson(grossMarginPriceTablePath(platform), table);
-  return table;
 }
 
 export async function saveGrossMarginReviewTemplate(input: {
   platform: GrossMarginPriceTable["platform"];
   content: string;
 }) {
-  await ensureGrossMarginDirs();
   const platform = normalizeGrossMarginPlatform(input.platform);
-  const content = validateGrossMarginReviewTemplate(input.content, platform);
-  const template = normalizeGrossMarginReviewTemplate(platform, {
-    platform,
-    content,
-    customized: true,
-    updatedAt: nowIso()
+  return withMutationLock(grossMarginMonitorRecordQueues, `review-template:${platform}`, async () => {
+    await ensureGrossMarginDirs();
+    const content = validateGrossMarginReviewTemplate(input.content, platform);
+    const template = normalizeGrossMarginReviewTemplate(platform, {
+      platform,
+      content,
+      customized: true,
+      updatedAt: nowIso()
+    });
+    await writeJson(grossMarginReviewTemplatePath(platform), template);
+    return template;
   });
-  await writeJson(grossMarginReviewTemplatePath(platform), template);
-  return template;
 }
 
 function normalizeGrossMarginPriceTable(

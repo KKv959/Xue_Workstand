@@ -73,12 +73,15 @@ export function resolveOpenCliCommand() {
   };
 }
 
+const DEFAULT_OPENCLI_TIMEOUT_MS = 90_000;
+
 export async function runOpenCli(args: string[], options: RunOpenCliOptions = {}) {
   let stdout = "";
   let stderr = "";
   const runtime = resolveOpenCliCommand();
   const startedAt = Date.now();
   let timingRecorded = false;
+  const timeout = options.timeout ?? DEFAULT_OPENCLI_TIMEOUT_MS;
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
@@ -86,7 +89,7 @@ export async function runOpenCli(args: string[], options: RunOpenCliOptions = {}
         ...HIDDEN_CHILD_PROCESS_OPTIONS,
         env: withOpenCliBackgroundWindow(process.env),
         maxBuffer: 1024 * 1024 * 20,
-        timeout: options.timeout,
+        timeout,
         signal: options.signal
       });
       stdout = unwrapOpenCliOutput(result.stdout);
@@ -106,7 +109,7 @@ export async function runOpenCli(args: string[], options: RunOpenCliOptions = {}
     }
   }
 
-  if (stderr && stderr.toLowerCase().includes("error")) {
+  if (!stdout.trim() && stderr && stderr.toLowerCase().includes("error")) {
     const error = new Error(stderr.trim());
     recordTiming(options, startedAt, false, undefined, error);
     timingRecorded = true;

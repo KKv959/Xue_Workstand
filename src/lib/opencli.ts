@@ -927,9 +927,10 @@ export async function getDouyinVideoStatsBatchByUrl(
       );
     }
 
+    // 共享 workspace 仅持有单个 Chrome 标签页，回退逐条打开必须串行，避免两路并发互相导航覆盖页面。
     await mapWithLocalConcurrency(
       directItems.filter((item) => !resultByIndex.has(item.index)),
-      2,
+      1,
       async (item) => {
         const result = await getDouyinVideoStatsByUrlInWorkspace(
           workspace,

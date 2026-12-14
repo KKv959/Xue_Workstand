@@ -30,9 +30,16 @@ import {
 } from "./types";
 import { makeDraftTitleFromContent, nowIso, safeSegment, shortHash } from "./utils";
 import { fileExists, readJsonFile, storageFs as fs, writeJsonFile, writeTextFileAtomic } from "./storage/fs";
+import { createFileStatCache, type FileStatCache } from "./storage/file-cache";
 import { libraryRoot, normalizeStorageSegment, toLibraryRelativePath } from "./storage/core";
 import { ensureDouyinHotlistDirs } from "./storage/douyin-hotlist";
-import { ensureGrossMarginDirs } from "./storage/gross-margin";
+import { ensureGrossMarginDirs, getGrossMarginMonitorRecords } from "./storage/gross-margin";
+import { getAllCachedGrossMarginProjectOrders } from "./storage/gross-margin-projects";
+import {
+  createEngagementIdentityLookup,
+  extractEngagementResearchProjectName,
+  type EngagementIdentityLookup
+} from "./engagement-identity";
 import { parseStoredRecord, storedRecordKind, versionStoredRecord } from "./storage/schemas";
 import { runRecoverableLibraryMutation } from "./storage/transactions";
 export { libraryRoot } from "./storage/core";
@@ -81,6 +88,13 @@ export function isPlaceholderStyle(text: string) {
   return body.every((line) => /^(暂未总结|待补充|暂无|无|待定)$/.test(line));
 }
 
+type EngagementSummaryBase = Omit<EngagementRecordSummary, "sourceAccountName" | "projectName"> & {
+  sourceAccountName?: string;
+  projectName?: string;
+  resolvedUrl?: string;
+  researchProjectName?: string;
+};
+
 // queues cover one process; multiple writer processes need a filesystem lock.
 const globalStorage = globalThis as typeof globalThis & {
   __styleWorkbenchDraftAssetQueues?: Map<string, Promise<unknown>>;
@@ -89,6 +103,8 @@ const globalStorage = globalThis as typeof globalThis & {
   __styleWorkbenchIdentityMutationQueues?: Map<string, Promise<unknown>>;
   __styleWorkbenchVideoMutationQueues?: Map<string, Promise<unknown>>;
   __styleWorkbenchEnsuredRoots?: Map<string, Promise<void>>;
+  __styleWorkbenchEngagementSummaryCache?: FileStatCache<EngagementSummaryBase>;
+  __styleWorkbenchDraftSummaryCache?: FileStatCache<DraftSummary>;
 };
 const draftAssetQueues = globalStorage.__styleWorkbenchDraftAssetQueues ||= new Map<string, Promise<unknown>>();
 const engagementRecordQueues = globalStorage.__styleWorkbenchEngagementRecordQueues ||= new Map<string, Promise<unknown>>();
@@ -96,6 +112,8 @@ const engagementCacheQueues = globalStorage.__styleWorkbenchEngagementCacheQueue
 const identityMutationQueues = globalStorage.__styleWorkbenchIdentityMutationQueues ||= new Map<string, Promise<unknown>>();
 const videoMutationQueues = globalStorage.__styleWorkbenchVideoMutationQueues ||= new Map<string, Promise<unknown>>();
 const ensuredLibraryRoots = globalStorage.__styleWorkbenchEnsuredRoots ||= new Map<string, Promise<void>>();
+const engagementSummaryCache = globalStorage.__styleWorkbenchEngagementSummaryCache ||= createFileStatCache<EngagementSummaryBase>(2000);
+const draftSummaryCache = globalStorage.__styleWorkbenchDraftSummaryCache ||= createFileStatCache<DraftSummary>(4000);
 
 type DetailReadOptions = {
   includeStyle?: boolean;
@@ -517,11 +535,12 @@ export async function deleteAccounts(accountIds: string[]) {
 
   if (!deleted.length) return { deleted };
   const deletedSet = new Set(deleted);
-  const backupTargets = await collectProjectAndDraftJsonPathsForAccounts(deletedSet);
   const transaction = await runRecoverableLibraryMutation({
     kind: "delete-accounts",
-    targets,
-    backupTargets,
+    resolveTargets: async () => ({
+      targets,
+      backupTargets: await collectProjectAndDraftJsonPathsForAccounts(deletedSet)
+    }),
     run: async () => {
       await removeDeletedAccountsFromProjects(deleted);
       await updateAllDraftStyleRefs((styleRefs) => removeDeletedAccountsFromStyleRefs(styleRefs, deletedSet));
@@ -611,9 +630,30 @@ export async function readEngagementCache<T>(kind: EngagementCacheKind, cacheKey
   return readJson<T>(engagementCacheJsonPath(kind, cacheKey));
 }
 
+const ENGAGEMENT_CACHE_GC_INTERVAL_MS = 5 * 60 * 1000;
+const ENGAGEMENT_CACHE_MAX_FILES: Record<EngagementCacheKind, number> = {
+  "model-calls": 100,
+  pipeline: 80,
+  research: 80,
+  source: 120,
+  brief: 120,
+  samples: 120,
+  prefilter: 120
+};
+const engagementCacheLastGcAt = new Map<EngagementCacheKind, number>();
+
+async function maybePruneEngagementCache(kind: EngagementCacheKind) {
+  const now = Date.now();
+  if (now - (engagementCacheLastGcAt.get(kind) || 0) < ENGAGEMENT_CACHE_GC_INTERVAL_MS) return;
+  engagementCacheLastGcAt.set(kind, now);
+  const dir = path.dirname(engagementCacheJsonPath(kind, "placeholder"));
+  await pruneOldestHistoryFiles(dir, ".json", ENGAGEMENT_CACHE_MAX_FILES[kind]);
+}
+
 export async function writeEngagementCache(kind: EngagementCacheKind, cacheKey: string, value: unknown) {
   await ensureLibrary();
   await writeJson(engagementCacheJsonPath(kind, cacheKey), value);
+  void maybePruneEngagementCache(kind).catch(() => undefined);
 }
 
 export async function updateEngagementCache<T>(
@@ -626,6 +666,7 @@ export async function updateEngagementCache<T>(
     const current = await readJson<T>(engagementCacheJsonPath(kind, cacheKey));
     const value = await update(current);
     await writeJson(engagementCacheJsonPath(kind, cacheKey), value);
+    void maybePruneEngagementCache(kind).catch(() => undefined);
     return value;
   });
 }
@@ -649,16 +690,105 @@ export async function getEngagementRecords() {
   return records.sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
 }
 
-export async function getEngagementRecordSummaries() {
-  return (await getEngagementRecords()).map(toEngagementRecordSummary);
+async function loadEngagementIdentityLookup() {
+  const [monitorRecords, projectOrders] = await Promise.all([
+    getGrossMarginMonitorRecords().catch(() => []),
+    getAllCachedGrossMarginProjectOrders().catch(() => [])
+  ]);
+  return createEngagementIdentityLookup(monitorRecords, projectOrders);
 }
 
-export function toEngagementRecordSummary(record: EngagementRecord): EngagementRecordSummary {
+export async function enrichEngagementRecordIdentity(record: EngagementRecord): Promise<EngagementRecord> {
+  const lookup = await loadEngagementIdentityLookup();
+  const identity = lookup.resolve(record);
+  if (identity.sourceAccountName === record.sourceAccountName && identity.projectName === record.projectName) {
+    return record;
+  }
+  return {
+    ...record,
+    ...(identity.sourceAccountName ? { sourceAccountName: identity.sourceAccountName } : {}),
+    ...(identity.projectName ? { projectName: identity.projectName } : {})
+  };
+}
+
+function toEngagementSummaryBase(record: EngagementRecord): EngagementSummaryBase {
   return {
     id: record.id,
     sourceType: record.sourceType,
     title: record.title,
-    sourceAccountName: record.sourceAccountName,
+    sourceAccountName: record.sourceAccountName?.trim() || undefined,
+    projectName: record.projectName?.trim() || undefined,
+    researchProjectName: extractEngagementResearchProjectName(record),
+    sourceUrl: record.sourceUrl,
+    resolvedUrl: record.resolvedUrl,
+    platform: record.platform,
+    draftId: record.draftId,
+    fallback: record.fallback,
+    fallbackReason: record.fallbackReason,
+    commentCount: record.comments?.items.length || 0,
+    danmakuCount: record.danmaku?.items.length || 0,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt
+  };
+}
+
+export async function getEngagementRecordSummaries() {
+  await ensureLibrary();
+  const dir = engagementPath();
+  const [files, lookup] = await Promise.all([
+    readDirNamesIfExists(dir),
+    loadEngagementIdentityLookup()
+  ]);
+  const targets = files.filter((file) => file.endsWith(".json")).map((file) => path.join(dir, file));
+  engagementSummaryCache.pruneWithin(`${dir}${path.sep}`, new Set(targets));
+  const bases = (
+    await mapWithConcurrency(targets, 24, (target) =>
+      engagementSummaryCache.read(target, async () => {
+        const record = await readJson<EngagementRecord>(target);
+        return record ? toEngagementSummaryBase(record) : null;
+      })
+    )
+  ).filter(Boolean) as EngagementSummaryBase[];
+
+  return bases
+    .map((base): EngagementRecordSummary => {
+      const identity = lookup.resolve(base);
+      return {
+        id: base.id,
+        sourceType: base.sourceType,
+        title: base.title,
+        sourceAccountName: identity.sourceAccountName,
+        projectName: identity.projectName,
+        sourceUrl: base.sourceUrl,
+        platform: base.platform,
+        draftId: base.draftId,
+        fallback: base.fallback,
+        fallbackReason: base.fallbackReason,
+        commentCount: base.commentCount,
+        danmakuCount: base.danmakuCount,
+        createdAt: base.createdAt,
+        updatedAt: base.updatedAt
+      };
+    })
+    .sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
+}
+
+export function toEngagementRecordSummary(
+  record: EngagementRecord,
+  lookup?: EngagementIdentityLookup
+): EngagementRecordSummary {
+  const identity = lookup
+    ? lookup.resolve(record)
+    : {
+        sourceAccountName: record.sourceAccountName?.trim() || undefined,
+        projectName: record.projectName?.trim() || extractEngagementResearchProjectName(record)
+      };
+  return {
+    id: record.id,
+    sourceType: record.sourceType,
+    title: record.title,
+    sourceAccountName: identity.sourceAccountName,
+    projectName: identity.projectName,
     sourceUrl: record.sourceUrl,
     platform: record.platform,
     draftId: record.draftId,
@@ -876,6 +1006,14 @@ export async function saveTranscript(input: {
   });
 }
 
+export async function getTranscriptHead(platform: Platform, accountId: string, videoId: string) {
+  const transcript = await readTranscript(platform, accountId, videoId);
+  return {
+    transcript,
+    revision: getTranscriptRevision(transcript)
+  };
+}
+
 export async function getTranscriptSnapshot(platform: Platform, accountId: string, videoId: string) {
   const transcript = await readTranscript(platform, accountId, videoId);
   return {
@@ -912,22 +1050,34 @@ async function listTranscriptVersions(platform: Platform, accountId: string, vid
   const account = await resolveAccount(platform, accountId);
   const normalizedVideoId = normalizeVideoId(videoId);
   const historyDir = transcriptHistoryPath(account.platform, account.slug, normalizedVideoId);
-  const files = await readDirNamesIfExists(historyDir);
-  const versions = await Promise.all(
-    files
-      .filter((file) => file.endsWith(".txt"))
-      .map(async (file) => {
-        const target = path.join(historyDir, file);
-        const [text, stat] = await Promise.all([readTextIfExists(target), fs.stat(target)]);
-        return {
-          id: file.slice(0, -4),
-          createdAt: stat.mtime.toISOString(),
-          revision: getTranscriptRevision(text) || "",
-          preview: text.replace(/\s+/g, " ").trim().slice(0, 96)
-        } satisfies TranscriptVersion;
-      })
-  );
+  const files = (await readDirNamesIfExists(historyDir)).filter((file) => file.endsWith(".txt"));
+  const versions = await mapWithConcurrency(files, 12, async (file) => {
+    const target = path.join(historyDir, file);
+    const [text, stat] = await Promise.all([readTextIfExists(target), fs.stat(target)]);
+    return {
+      id: file.slice(0, -4),
+      createdAt: stat.mtime.toISOString(),
+      revision: getTranscriptRevision(text) || "",
+      preview: text.replace(/\s+/g, " ").trim().slice(0, 96)
+    } satisfies TranscriptVersion;
+  });
   return versions.sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
+}
+
+const MAX_HISTORY_FILES_PER_ASSET = 30;
+
+async function pruneOldestHistoryFiles(dir: string, suffix: string, maxFiles = MAX_HISTORY_FILES_PER_ASSET) {
+  const files = (await readDirNamesIfExists(dir)).filter((file) => file.endsWith(suffix));
+  if (files.length <= maxFiles) return;
+  const stats = await mapWithConcurrency(files, 12, async (file) => {
+    const target = path.join(dir, file);
+    const stat = await fs.stat(target).catch(() => null);
+    return { target, mtimeMs: stat?.mtimeMs ?? 0 };
+  });
+  stats.sort((left, right) => right.mtimeMs - left.mtimeMs);
+  await mapWithConcurrency(stats.slice(maxFiles), 8, async (entry) => {
+    await fs.rm(entry.target, { force: true }).catch(() => undefined);
+  });
 }
 
 async function archiveTranscript(platform: Platform, slug: string, videoId: string, text: string, revision: string) {
@@ -935,6 +1085,7 @@ async function archiveTranscript(platform: Platform, slug: string, videoId: stri
   await fs.mkdir(historyDir, { recursive: true });
   const timestamp = nowIso().replace(/[:.]/g, "-");
   await writeTextFileAtomic(path.join(historyDir, `${timestamp}-${revision.slice(0, 12)}.txt`), text);
+  void pruneOldestHistoryFiles(historyDir, ".txt").catch(() => undefined);
 }
 
 async function readTextIfExists(target: string) {
@@ -1126,7 +1277,9 @@ export async function saveStyle(platform: Platform, accountId: string, content: 
       throw Object.assign(new Error("风格卡在生成期间已被修改，已保留当前版本，请重新归纳。"), { statusCode: 409 });
     }
     if (previous.trim() && previous.trimEnd() !== content.trimEnd()) {
-      await writeTextFileAtomic(path.join(accountPath(account.platform, account.slug), ".style-history", `${shortHash(previous)}.md`), previous);
+      const styleHistoryDir = path.join(accountPath(account.platform, account.slug), ".style-history");
+      await writeTextFileAtomic(path.join(styleHistoryDir, `${shortHash(previous)}.md`), previous);
+      void pruneOldestHistoryFiles(styleHistoryDir, ".md").catch(() => undefined);
     }
     await writeTextFileAtomic(target, content.trimEnd() + "\n");
   });
@@ -1135,13 +1288,11 @@ export async function saveStyle(platform: Platform, accountId: string, content: 
 
 export async function readStyle(platform: Platform, accountId: string) {
   const account = await resolveAccount(platform, accountId);
-  await ensureAccountDirs(account.platform, account.slug);
   return readTextOrDefaultIfMissing(stylePath(account.platform, account.slug), DEFAULT_STYLE);
 }
 
 export async function readAccountStyleMeta(platform: Platform, accountId: string) {
   const account = await resolveAccount(platform, accountId);
-  await ensureAccountDirs(account.platform, account.slug);
   return readJson<AccountStyleMeta>(styleMetaPath(account.platform, account.slug));
 }
 
@@ -1393,8 +1544,6 @@ export async function getAccountDetail(
 }
 
 async function getAccountListItem(account: Account): Promise<AccountListItem> {
-  await ensureAccountDirs(account.platform, account.slug);
-
   const [videoFiles, transcriptFiles, draftFiles, styleMeta, styleText, styleStat] = await Promise.all([
     readDirNamesIfExists(videosPath(account.platform, account.slug)),
     readDirNamesIfExists(transcriptsPath(account.platform, account.slug)),
@@ -1513,44 +1662,36 @@ async function getAllProjectListItems(accounts?: AccountListItem[]): Promise<Pro
 }
 
 async function getAllAccountDrafts() {
-  const draftGroups = await Promise.all(
-    platforms.map(async (platform) => {
-      const entries = await readDirEntriesIfExists(platformPath(platform));
-      return Promise.all(
-        entries
-          .filter((entry) => entry.isDirectory())
-          .flatMap(async (entry) => {
-            const files = await readDirNamesIfExists(draftsPath(platform, entry.name));
-            return Promise.all(
-              files
-                .filter((file) => file.endsWith(".json"))
-                .map((file) => readJson<AccountDraft>(path.join(draftsPath(platform, entry.name), file)))
-            );
-          })
-      );
-    })
-  );
-
-  return draftGroups.flat(2).filter(Boolean) as AccountDraft[];
+  const targets: string[] = [];
+  for (const platform of platforms) {
+    const entries = await readDirEntriesIfExists(platformPath(platform));
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const files = await readDirNamesIfExists(draftsPath(platform, entry.name));
+      for (const file of files) {
+        if (file.endsWith(".json")) {
+          targets.push(path.join(draftsPath(platform, entry.name), file));
+        }
+      }
+    }
+  }
+  const drafts = await mapWithConcurrency(targets, 12, (target) => readJson<AccountDraft>(target));
+  return drafts.filter(Boolean) as AccountDraft[];
 }
 
 async function getAllProjectDrafts() {
   const entries = await readDirEntriesIfExists(projectsPath());
-  const drafts = (
-    await Promise.all(
-      entries
-        .filter((entry) => entry.isDirectory())
-        .flatMap(async (entry) => {
-          const files = await readDirNamesIfExists(projectDraftsPath(entry.name));
-          return Promise.all(
-            files
-              .filter((file) => file.endsWith(".json"))
-              .map((file) => readJson<ProjectDraft>(path.join(projectDraftsPath(entry.name), file)))
-          );
-        })
-    )
-  )
-    .flat()
+  const targets: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const files = await readDirNamesIfExists(projectDraftsPath(entry.name));
+    for (const file of files) {
+      if (file.endsWith(".json")) {
+        targets.push(path.join(projectDraftsPath(entry.name), file));
+      }
+    }
+  }
+  const drafts = (await mapWithConcurrency(targets, 12, (target) => readJson<ProjectDraft>(target)))
     .filter(Boolean) as ProjectDraft[];
 
   return drafts.sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
@@ -1565,8 +1706,60 @@ export async function getDrafts() {
   return [...accountDrafts, ...projectDrafts].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
 }
 
+async function collectDraftJsonPaths() {
+  const [accountTargets, projectTargets] = await Promise.all([
+    (async () => {
+      const targets: string[] = [];
+      for (const platform of platforms) {
+        const entries = await readDirEntriesIfExists(platformPath(platform));
+        await mapWithConcurrency(
+          entries.filter((entry) => entry.isDirectory()),
+          12,
+          async (entry) => {
+            const dir = draftsPath(platform, entry.name);
+            const files = await readDirNamesIfExists(dir);
+            for (const file of files) {
+              if (file.endsWith(".json")) targets.push(path.join(dir, file));
+            }
+          }
+        );
+      }
+      return targets;
+    })(),
+    (async () => {
+      const targets: string[] = [];
+      const entries = await readDirEntriesIfExists(projectsPath());
+      await mapWithConcurrency(
+        entries.filter((entry) => entry.isDirectory()),
+        12,
+        async (entry) => {
+          const dir = projectDraftsPath(entry.name);
+          const files = await readDirNamesIfExists(dir);
+          for (const file of files) {
+            if (file.endsWith(".json")) targets.push(path.join(dir, file));
+          }
+        }
+      );
+      return targets;
+    })()
+  ]);
+  return [...accountTargets, ...projectTargets];
+}
+
 export async function getDraftSummaries() {
-  return (await getDrafts()).map(toDraftSummary);
+  await ensureLibrary();
+  const rootPrefix = `${libraryRoot()}${path.sep}`;
+  const targets = await collectDraftJsonPaths();
+  draftSummaryCache.pruneWithin(rootPrefix, new Set(targets));
+  const summaries = (
+    await mapWithConcurrency(targets, 24, (target) =>
+      draftSummaryCache.read(target, async () => {
+        const draft = await readJson<Draft>(target);
+        return draft ? toDraftSummary(draft) : null;
+      })
+    )
+  ).filter(Boolean) as DraftSummary[];
+  return summaries.sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
 }
 
 export function toDraftSummary(draft: Draft): DraftSummary {
@@ -1726,7 +1919,7 @@ async function updateAllDraftStyleRefs(
 ) {
   const targets = await collectAllDraftJsonPaths();
 
-  await Promise.all(targets.map(async (target) => {
+  await mapWithConcurrency(targets, 12, async (target) => {
     const draft = await readJson<Draft>(target);
     if (!draft?.styleRefs?.length) return;
     const styleRefs = update(draft.styleRefs);
@@ -1736,7 +1929,7 @@ async function updateAllDraftStyleRefs(
       styleRefs: styleRefs.length ? styleRefs : undefined,
       updatedAt: nowIso()
     });
-  }));
+  });
 }
 
 async function collectAllDraftJsonPaths() {

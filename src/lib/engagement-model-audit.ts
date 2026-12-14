@@ -19,7 +19,13 @@ export async function auditedCommentModelCall(
     configured: request.policy ? await resolveAiPolicy(request.policy) : undefined,
     messages: structuredClone(messages), retries: []
   };
-  const save = () => writeEngagementCache("model-calls", key, engagementModelCallSchema.parse(record));
+  const save = async () => {
+    try {
+      await writeEngagementCache("model-calls", key, engagementModelCallSchema.parse(record));
+    } catch (auditError) {
+      console.warn("评论模型审计日志落盘失败（已忽略，不影响主链路）：", auditError instanceof Error ? auditError.message : auditError);
+    }
+  };
   await save();
   const started = Date.now();
   let result: Awaited<ReturnType<typeof chatCompleteStrict>>;

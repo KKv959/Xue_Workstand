@@ -1,7 +1,8 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { WorkbenchSelect } from "@/components/WorkbenchSelect";
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
@@ -31,10 +32,13 @@ import {
 import type { GrossMarginLibrary, GrossMarginMonitorRecord, GrossMarginProjectOrder, GrossMarginProjectSource } from "@/lib/types";
 import { findGrossMarginProjectOrders } from "@/lib/gross-margin-projects";
 import { getGrossMarginAccountNameOptions, normalizeGrossMarginAccountName } from "@/lib/gross-margin-account-names";
-import { parseDate } from "@internationalized/date";
 import { getAutomaticMonitorRefreshRecordIds, MONITOR_AUTO_REFRESH_TITLE } from "../_lib/monitor-refresh-policy";
-import { MonitorDateFilter } from "../_components/MonitorDateFilter";
 import { useGrossMarginProjects } from "../_hooks/useGrossMarginProjects";
+
+const MonitorDateFilter = dynamic(
+  () => import("../_components/MonitorDateFilter").then((module) => module.MonitorDateFilter),
+  { ssr: false }
+);
 import { MonitorCard } from "./_components/MonitorCard";
 import { MonitorTable } from "./_components/MonitorTable";
 import {
@@ -66,6 +70,23 @@ export function GrossMarginMonitorClient({
   );
 }
 
+const MOBILE_MONITOR_MEDIA_QUERY = "(max-width: 900px)";
+
+function subscribeMobileMonitorLayout(callback: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const media = window.matchMedia(MOBILE_MONITOR_MEDIA_QUERY);
+  media.addEventListener("change", callback);
+  return () => media.removeEventListener("change", callback);
+}
+
+function getMobileMonitorLayoutSnapshot() {
+  return typeof window !== "undefined" && window.matchMedia(MOBILE_MONITOR_MEDIA_QUERY).matches;
+}
+
+function getMobileMonitorLayoutServerSnapshot() {
+  return false;
+}
+
 function GrossMarginMonitorPageContent({
   initialLibrary,
   initialProjectSource
@@ -73,8 +94,15 @@ function GrossMarginMonitorPageContent({
   initialLibrary?: GrossMarginLibrary | null;
   initialProjectSource?: GrossMarginProjectSource | null;
 }) {
-  seedGrossMarginLibrary(initialLibrary);
-  seedGrossMarginProjectSource(initialProjectSource);
+  const isCompactViewport = useSyncExternalStore(
+    subscribeMobileMonitorLayout,
+    getMobileMonitorLayoutSnapshot,
+    getMobileMonitorLayoutServerSnapshot
+  );
+  useEffect(() => {
+    seedGrossMarginLibrary(initialLibrary);
+    seedGrossMarginProjectSource(initialProjectSource);
+  }, [initialLibrary, initialProjectSource]);
   const { notify } = useFeedback();
   const { activeJobs, recentJobs, startTask, loading: tasksLoading } = useScopedTasks({
     href: "/gross-margin/monitor",
@@ -127,9 +155,10 @@ function GrossMarginMonitorPageContent({
   }, [notify]);
 
   useEffect(() => {
-    // 只更新数据时效的展示，不触发采集；所有卡片共用一个时钟。
-    const updateNow = () => setNow(Date.now());
-    updateNow();
+    // 只更新数据时效的展示，不触发采集；所有卡片共用一个时钟，且切后台时暂停。
+    const updateNow = () => {
+      if (document.visibilityState === "visible") setNow(Date.now());
+    };
     const timer = window.setInterval(updateNow, 60_000);
     document.addEventListener("visibilitychange", updateNow);
     return () => {
@@ -336,6 +365,7 @@ function GrossMarginMonitorPageContent({
   }, [recentJobs, syncLatestMonitorLibrary, tasksLoading]);
 
   useEffect(() => {
+    if (document.visibilityState !== "visible") return;
     if (loading || tasksLoading || busy || startingRefreshRef.current || activeRefreshJobId || activeJobs.length) return;
     const attemptAt = Date.now();
     const lastAutomaticAttempt = recentJobs.reduce((latest, job) => job.title === MONITOR_AUTO_REFRESH_TITLE
@@ -704,22 +734,21 @@ function GrossMarginMonitorPageContent({
             <p>没有符合当前筛选条件的监控记录，请调整账号、链接、项目、风险或日期范围。</p>
           </div>
         ) : records.length ? (
-          <>
-            {viewMode === "table" ? (
-              <div className="gross-monitor-desktop-table">
-                <MonitorTable
-                  busy={busy}
-                  normalizeAccount={normalizeGrossMarginAccountName}
-                  now={now}
-                  onCopy={handleCopyDifference}
-                  onDelete={setDeleteTarget}
-                  onRefresh={handleRefreshOne}
-                  projectOrdersByAccount={projectOrdersByAccount}
-                  records={sortedRecords}
-                />
-              </div>
-            ) : null}
-            <div className={`gross-monitor-card-grid${viewMode === "table" ? " is-mobile-fallback" : ""}`}>
+          viewMode === "table" && !isCompactViewport ? (
+            <div className="gross-monitor-desktop-table">
+              <MonitorTable
+                busy={busy}
+                normalizeAccount={normalizeGrossMarginAccountName}
+                now={now}
+                onCopy={handleCopyDifference}
+                onDelete={setDeleteTarget}
+                onRefresh={handleRefreshOne}
+                projectOrdersByAccount={projectOrdersByAccount}
+                records={sortedRecords}
+              />
+            </div>
+          ) : (
+            <div className="gross-monitor-card-grid">
               {sortedRecords.map((record) => {
                 const orderKey = `${record.platform}:${normalizeGrossMarginAccountName(record.accountName)}`;
                 const cardBusy = busy === "refresh-all" || busy === `refresh-${record.id}` || busy === `delete-${record.id}` ? busy : "";
@@ -741,7 +770,7 @@ function GrossMarginMonitorPageContent({
                 );
               })}
             </div>
-          </>
+          )
         ) : (
           <div className="gross-monitor-empty">
             <p>还没有监控记录。先在数据维护里导出文案，系统会自动保存维护目标。</p>
@@ -786,9 +815,21 @@ function parseViewMode(value: string | null): "cards" | "table" {
 }
 
 function parseDateFilter(value: string | null) {
-  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
-  try { return parseDate(value).toString(); }
-  catch { return ""; } // URL 中非法日期忽略，避免日历解析异常。
+  if (!value) return "";
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return "";
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (
+    date.getUTCFullYear() !== year
+    || date.getUTCMonth() + 1 !== month
+    || date.getUTCDate() !== day
+  ) {
+    return "";
+  }
+  return value;
 }
 
 function setOptionalQueryParam(params: URLSearchParams, key: string, value: string) {

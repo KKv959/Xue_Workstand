@@ -19,11 +19,11 @@ test("任务指纹区分所选稿件和各自编辑内容", () => {
   assert.notEqual(writeCopySourceKey(input), writeCopySourceKey({ ...input, revisionTargets: [{ parentDraftId: "a", currentContent: "新的正文" }] }));
 });
 
-test("普通与流式API在调用模型前拒绝多稿续改，任务校验仍接受", async () => {
+test("普通非流式API拒绝多稿续改，任务校验与流式API支持并发多稿续改", async () => {
   assert.equal(writeCopyInputSchema.safeParse(input).success, true);
-  for (const post of [writeRoute, streamRoute]) {
-    const response = await post(new Request("http://local/api/write", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }));
-    assert.equal(response.status, 400);
-    assert.match(((await response.json()) as { error: string }).error, /多稿续改.*任务接口/);
-  }
+  const response = await writeRoute(new Request("http://local/api/write", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }));
+  assert.equal(response.status, 400);
+  assert.match(((await response.json()) as { error: string }).error, /多稿续改.*任务接口/);
+  const streamResponse = await streamRoute(new Request("http://local/api/write/stream", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }));
+  assert.equal(streamResponse.status, 200);
 });

@@ -459,6 +459,12 @@ export type WriteStyleReferenceInput =
   | Pick<AccountWriteStyleReference, "targetType" | "platform" | "accountId">
   | Pick<ProjectWriteStyleReference, "targetType" | "projectId">;
 
+export type DraftChatMessage = {
+  role: "user" | "assistant";
+  content: string;
+  createdAt?: string;
+};
+
 type DraftBase = {
   id: string;
   title: string;
@@ -472,6 +478,7 @@ type DraftBase = {
   sourceDigest?: WriteSourceDigest;
   styleRefs?: WriteStyleReference[];
   writerContext?: import("./writer-context").WriterContextSnapshot;
+  chatMessages?: DraftChatMessage[];
   version?: DraftVersion;
   content: string;
   assets?: DraftAssets;
@@ -669,6 +676,7 @@ export type EngagementRecord = {
   sourceType: EngagementSourceType;
   title: string;
   sourceAccountName?: string;
+  projectName?: string;
   sourceUrl?: string;
   resolvedUrl?: string;
   platform: Platform | "unknown";
@@ -698,6 +706,7 @@ export type EngagementRecordSummary = Pick<
   | "sourceType"
   | "title"
   | "sourceAccountName"
+  | "projectName"
   | "sourceUrl"
   | "platform"
   | "draftId"

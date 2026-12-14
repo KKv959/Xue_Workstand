@@ -259,7 +259,7 @@ export function useImageWorkbench(initial: { initialConfig?: ImageGenerationConf
       setBoardRecords((current) => current.filter((item) => !removed.has(item.id)));
       if (removed.has(id)) { setRecord(null); router.replace("/images", { scroll: false }); }
       setDeletion({ message: result.deleted.length ? `已删除 ${result.deleted.length} 条记录，原图保留` : "没有可清理的失败记录", operationId: result.trashOperationId });
-      await refresh(); await refreshBoard();
+      await Promise.all([refresh(), refreshBoard()]);
       return result.deleted;
     } catch (reason) { fail(reason); }
     finally { deleteLock.current = false; setDeleting(false); }
@@ -267,7 +267,7 @@ export function useImageWorkbench(initial: { initialConfig?: ImageGenerationConf
   async function undoDelete() {
     if (!deletion?.operationId || deleteLock.current) return;
     deleteLock.current = true; setDeleting(true);
-    try { await restoreLibraryTrashOperation(deletion.operationId); setDeletion(null); await refresh(); await refreshBoard(); }
+    try { await restoreLibraryTrashOperation(deletion.operationId); setDeletion(null); await Promise.all([refresh(), refreshBoard()]); }
     catch (reason) { fail(reason); }
     finally { deleteLock.current = false; setDeleting(false); }
   }

@@ -1,15 +1,18 @@
 "use client";
 
 import { WriterDialogModal } from "./WriterDialogModal";
+import { WriterPreference } from "./WriterPreference";
 import type { WriterStyleCard } from "../_hooks/useWriterReferenceDetails";
 
 type WriterStyleModalProps = {
   activeTitle?: string;
+  activeDraftId?: string;
+  onPreferenceSaved?: () => Promise<void>;
   onClose: () => void;
   styleCards: WriterStyleCard[];
 };
 
-export function WriterStyleModal({ activeTitle, onClose, styleCards }: WriterStyleModalProps) {
+export function WriterStyleModal({ activeTitle, activeDraftId, onPreferenceSaved, onClose, styleCards }: WriterStyleModalProps) {
   return (
     <WriterDialogModal labelledBy="writer-style-dialog-title" onClose={onClose}>
       <div className="modal-header">
@@ -19,6 +22,9 @@ export function WriterStyleModal({ activeTitle, onClose, styleCards }: WriterSty
         </button>
       </div>
       <div className="modal-content writer-style-card-list">
+        {activeDraftId && onPreferenceSaved ? (
+          <WriterPreference draftId={activeDraftId} disabled={false} onSaved={onPreferenceSaved} />
+        ) : null}
         {styleCards.length ? styleCards.map((card, index) => (
           <section aria-busy={card.loading} className="writer-style-card" key={card.key}>
             <header>

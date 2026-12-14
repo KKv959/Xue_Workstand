@@ -21,6 +21,7 @@ export function createSingletonCache<T>(options: SingletonCacheOptions = {}): Si
   const ttlMs = options.ttlMs && options.ttlMs > 0 ? options.ttlMs : 0;
   let entry: { value: T; expiresAt: number } | null = null;
   let inFlight: Promise<T> | null = null;
+  let inFlightForce: Promise<T> | null = null;
   let revision = 0;
 
   function peek(): T | null {
@@ -36,6 +37,7 @@ export function createSingletonCache<T>(options: SingletonCacheOptions = {}): Si
     if (setOptions.invalidatePending !== false) {
       revision += 1;
       inFlight = null;
+      inFlightForce = null;
     }
     entry = {
       value,
@@ -54,12 +56,18 @@ export function createSingletonCache<T>(options: SingletonCacheOptions = {}): Si
     revision += 1;
     entry = null;
     inFlight = null;
+    inFlightForce = null;
   }
 
   function load(fetcher: () => Promise<T>, loadOptions: LoadCacheOptions = {}): Promise<T> {
-    if (!loadOptions.force) {
+    if (loadOptions.force) {
+      if (inFlightForce && !loadOptions.signal) return inFlightForce;
+      revision += 1;
+      inFlight = null;
+    } else {
       const cached = peek();
       if (cached !== null) return Promise.resolve(cached);
+      if (inFlightForce && !loadOptions.signal) return inFlightForce;
       if (inFlight && !loadOptions.signal) return inFlight;
     }
     const capturedRevision = revision;
@@ -72,9 +80,14 @@ export function createSingletonCache<T>(options: SingletonCacheOptions = {}): Si
       })
       .finally(() => {
         if (inFlight === request) inFlight = null;
+        if (inFlightForce === request) inFlightForce = null;
       });
-    if (!loadOptions.signal && !loadOptions.force) {
-      inFlight = request;
+    if (!loadOptions.signal) {
+      if (loadOptions.force) {
+        inFlightForce = request;
+      } else {
+        inFlight = request;
+      }
     }
     return request;
   }
@@ -108,7 +121,16 @@ export function createKeyedCache<T>(options: KeyedCacheOptions = {}): KeyedResou
   const maxEntries = options.maxEntries && options.maxEntries > 0 ? options.maxEntries : 0;
   const entries = new Map<string, { value: T; expiresAt: number }>();
   const inFlight = new Map<string, { force: boolean; promise: Promise<T> }>();
+  const keyRevisions = new Map<string, number>();
+  let globalRevision = 0;
   let revision = 0;
+
+  function bumpKeyRevision(key: string) {
+    revision += 1;
+    const next = (keyRevisions.get(key) ?? 0) + 1;
+    keyRevisions.set(key, next);
+    return next;
+  }
 
   function peek(key: string): T | null {
     const cached = entries.get(key);
@@ -147,12 +169,15 @@ export function createKeyedCache<T>(options: KeyedCacheOptions = {}): KeyedResou
   }
 
   function invalidate(key?: string) {
-    revision += 1;
     if (key === undefined) {
+      revision += 1;
+      globalRevision += 1;
       entries.clear();
       inFlight.clear();
+      keyRevisions.clear();
       return;
     }
+    bumpKeyRevision(key);
     entries.delete(key);
     inFlight.delete(key);
   }
@@ -165,10 +190,14 @@ export function createKeyedCache<T>(options: KeyedCacheOptions = {}): KeyedResou
       if (cached !== null) return Promise.resolve(cached);
       if (existing && !loadOptions.signal) return existing.promise;
     }
-    const capturedRevision = revision;
+    if (loadOptions.force) {
+      bumpKeyRevision(key);
+    }
+    const capturedGlobalRevision = globalRevision;
+    const capturedKeyRevision = keyRevisions.get(key) ?? 0;
     const request = fetcher()
       .then((result) => {
-        if (capturedRevision === revision) {
+        if (capturedGlobalRevision === globalRevision && capturedKeyRevision === (keyRevisions.get(key) ?? 0)) {
           set(key, result);
         }
         return result;

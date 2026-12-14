@@ -24,13 +24,14 @@ export async function generateImages(id: string, input: ImageGenerationInput, op
   options.signal?.throwIfAborted();
   await saveImageRecord(record);
   await options.onProgress("正在准备参考图", 5, true);
-  const referenceFiles = [];
-  for (const referenceId of params.referenceIds) {
-    options.signal?.throwIfAborted();
-    const { image, bytes, contentType } = await getImageFile(referenceId);
-    if (bytes.length > 10 * 1024 * 1024) throw new Error(`参考图「${image.name}」超过 10MB，请缩小后重新添加。`);
-    referenceFiles.push({ name: `${image.id}.${image.format}`, bytes, contentType });
-  }
+  const referenceFiles = await Promise.all(
+    params.referenceIds.map(async (referenceId) => {
+      options.signal?.throwIfAborted();
+      const { image, bytes, contentType } = await getImageFile(referenceId);
+      if (bytes.length > 10 * 1024 * 1024) throw new Error(`参考图「${image.name}」超过 10MB，请缩小后重新添加。`);
+      return { name: `${image.id}.${image.format}`, bytes, contentType };
+    })
+  );
   for (let index = 0; index < params.count; index++) {
     options.signal?.throwIfAborted();
     await options.onProgress(`正在生成第 ${index + 1} / ${params.count} 张图片`, 10 + Math.floor(index / params.count * 85), false);

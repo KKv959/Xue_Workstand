@@ -3,11 +3,17 @@ import type { AiPolicyId } from "./ai-policy-catalog";
 import { randomUUID } from "crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { preserveWriterPreferences, writerStyleParts } from "./writer-preference";
-import { WRITER_REVISION_PROMPT_VERSION, revisionWriteInstruction, STYLE_ANALYSIS_VERSION, STYLE_CARD_PROMPT_VERSION, writerWebResearchInstruction, styleAnalysisInstruction, styleCardInstruction, initialWriteInstruction } from "./writer-prompts";
+import { WRITER_CHAT_PROMPT_VERSION, WRITER_REVISION_PROMPT_VERSION, revisionWriteInstruction, STYLE_ANALYSIS_VERSION, STYLE_CARD_PROMPT_VERSION, writerChatInstruction, writerWebResearchInstruction, styleAnalysisInstruction, styleCardInstruction, initialWriteInstruction } from "./writer-prompts";
 import { logPipelineEvent } from "./observability";
 import { cachedWriterResearch, WriterResearchCacheError } from "./storage/writer-research";
-import { writerResearchForWriting, WRITER_SEARCH_TIMEOUT_MS, WRITER_SEARCH_MAX_OUTPUT_TOKENS } from "./writer-research";
-import { collectStyleOriginals, STYLE_REFERENCE_VERSION } from "./style-reference";
+import {
+  normalizeResearchPromptForCache,
+  shouldReuseExistingChatResearch,
+  writerResearchForWriting,
+  WRITER_SEARCH_TIMEOUT_MS,
+  WRITER_SEARCH_MAX_OUTPUT_TOKENS
+} from "./writer-research";
+import { collectStyleOriginals, computeStyleCorpusStats, extractTranscriptOpening, selectWriterVoiceSamples, STYLE_REFERENCE_VERSION, type StyleCorpusStats, type WriterLengthProfile } from "./style-reference";
 import {
   WRITER_PROMPT_VERSION,
   parseStyleEvidence,
@@ -68,12 +74,15 @@ import {
   buildChatFallbackReason,
   chatCompletionPayload,
   classifyModelFailure,
+  createSseEventParser,
   getConfiguredChatConfigs,
   getConfiguredWebResearchConfigs,
   getChatConfig,
   getChatRuntimeConfig as getModelRuntimeConfig,
   getWebResearchRuntimeConfig as getModelWebResearchRuntimeConfig,
   postModelRequest,
+  prefersNegotiatedChatCompletions,
+  rememberChatCompletionsEndpoint,
   responseReasoning,
   shouldRetryResponsesAsChatCompletions,
   summarizeChatErrorBody,
@@ -142,6 +151,7 @@ export type WriteCopyInput = {
 export type PreparedWriteContext = {
   messages: ChatMessage[];
   research?: string;
+  researchWarning?: string;
   contextFingerprint: string;
   sourceDigest: WriteSourceDigest;
   draftBase?: Omit<AccountDraftInput, "content"> | Omit<ProjectDraftInput, "content">;
@@ -159,6 +169,7 @@ export type PreparedWriteBatchContext = {
   preparationFailures?: WriteVariantFailure[];
   variants: PreparedWriteVariantContext[];
   research?: string;
+  researchWarning?: string;
   sourceDigest: WriteSourceDigest;
 };
 
@@ -210,7 +221,7 @@ export type AccountStyleGenerationResult = {
 };
 
 const STYLE_REASONING_EFFORT: ChatReasoningEffort = "medium";
-const STYLE_SAMPLE_ANALYSIS_CONCURRENCY = boundedEnvInteger("STYLE_SAMPLE_ANALYSIS_CONCURRENCY", 2, 1, 6);
+const STYLE_SAMPLE_ANALYSIS_CONCURRENCY = boundedEnvInteger("STYLE_SAMPLE_ANALYSIS_CONCURRENCY", 4, 1, 6);
 const STYLE_SAMPLE_ANALYSIS_PROMPT_VERSION = STYLE_ANALYSIS_VERSION;
 export const WRITE_COPY_REASONING_EFFORT: ChatReasoningEffort = "medium";
 const WRITE_PROMPT_VERSION = WRITER_PROMPT_VERSION;
@@ -576,7 +587,7 @@ async function streamResponseTextForConfigInner(
     throw new Error("当前模型接口是 Chat Completions，不能使用 Responses web_search 工具");
   }
 
-  if (config.wireApi === "chat_completions") {
+  if (config.wireApi === "chat_completions" || (!input.tools?.length && prefersNegotiatedChatCompletions(config))) {
     return streamChatCompletion(config, input);
   }
 
@@ -587,8 +598,9 @@ async function streamResponseTextForConfigInner(
     if (
       !(error instanceof StreamResponseTextError) &&
       !input.tools?.length &&
-      (config.wireApi === "auto" || shouldRetryResponsesAsChatCompletions(error))
+      shouldRetryResponsesAsChatCompletions(error)
     ) {
+      if (config.wireApi === "auto") rememberChatCompletionsEndpoint(config);
       return streamChatCompletion(config, input);
     }
     throw error;
@@ -649,7 +661,7 @@ async function streamResponseApi(
   }
 
   const decoder = new TextDecoder();
-  let buffer = "";
+  const sse = createSseEventParser();
   let aggregatedText = "";
   let streamFinished = false;
   let actualServiceTier: string | undefined;
@@ -662,6 +674,45 @@ async function streamResponseApi(
   let eventCount = 0;
   let receivedBytes = 0;
 
+  const processResponsePayload = (payload: string) => {
+    if (!payload || payload === "[DONE]") return;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(payload) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    firstEventMs ??= Date.now() - startedAt;
+    eventCount++;
+    actualServiceTier = extractServiceTier(parsed) || actualServiceTier;
+    collectResponseToolTypes(parsed, usedTools);
+    if (usedTools.has("web_search") || usedTools.has("web_search_call")) firstSearchMs ??= Date.now() - startedAt;
+    if (research && /response\.web_search_call\.(?:in_progress|searching)/.test(String(parsed.type))) input.onActivity?.("searching");
+
+    if (parsed.type === "response.output_text.delta" && typeof parsed.delta === "string") {
+      if (research) input.onActivity?.("writing");
+      aggregatedText += parsed.delta;
+      input.onDelta(parsed.delta);
+    } else if (parsed.type === "response.output_text.done") {
+      aggregatedText = syncResponseText(
+        aggregatedText,
+        typeof parsed.text === "string" ? parsed.text : "",
+        input.onDelta
+      );
+    } else if (parsed.type === "response.content_part.done" || parsed.type === "response.output_item.done") {
+      aggregatedText = syncResponseText(aggregatedText, extractResponseText(parsed), input.onDelta);
+    } else if (parsed.type === "response.completed") {
+      aggregatedText = syncResponseText(aggregatedText, extractResponseText(parsed.response), input.onDelta);
+      actualServiceTier = extractServiceTier(parsed.response) || actualServiceTier;
+      collectResponseToolTypes(parsed.response, usedTools);
+      streamFinished = true;
+    } else if (parsed.type === "response.failed" || parsed.type === "response.incomplete") {
+      const errorMessage =
+        extractResponseErrorMessage(parsed.response) || extractResponseErrorMessage(parsed) || "模型流式输出失败";
+      throw new Error(errorMessage);
+    }
+  };
+
   try {
     while (!streamFinished) {
       const { value, done } = await reader.read();
@@ -669,55 +720,21 @@ async function streamResponseApi(
       firstChunkMs ??= Date.now() - startedAt;
       lastChunkAt = Date.now();
       receivedBytes += value.byteLength;
-      buffer += decoder.decode(value, { stream: true });
-      const events = buffer.split("\n\n");
-      buffer = events.pop() || "";
-
-      for (const rawEvent of events) {
-        const lines = rawEvent
-          .split("\n")
-          .map((line) => line.trim())
-          .filter(Boolean);
-        const dataLine = lines.find((line) => line.startsWith("data: "));
-        if (!dataLine) continue;
-        const payload = dataLine.slice(6);
-        if (!payload || payload === "[DONE]") continue;
-
-        let parsed: Record<string, unknown>;
-        try {
-          parsed = JSON.parse(payload) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-        firstEventMs ??= Date.now() - startedAt;
-        eventCount++;
-        actualServiceTier = extractServiceTier(parsed) || actualServiceTier;
-        collectResponseToolTypes(parsed, usedTools);
-        if (usedTools.has("web_search") || usedTools.has("web_search_call")) firstSearchMs ??= Date.now() - startedAt;
-        if (research && /response\.web_search_call\.(?:in_progress|searching)/.test(String(parsed.type))) input.onActivity?.("searching");
-
-        if (parsed.type === "response.output_text.delta" && typeof parsed.delta === "string") {
-          if (research) input.onActivity?.("writing");
-          aggregatedText += parsed.delta;
-          input.onDelta(parsed.delta);
-        } else if (parsed.type === "response.output_text.done") {
-          aggregatedText = syncResponseText(
-            aggregatedText,
-            typeof parsed.text === "string" ? parsed.text : "",
-            input.onDelta
-          );
-        } else if (parsed.type === "response.content_part.done" || parsed.type === "response.output_item.done") {
-          aggregatedText = syncResponseText(aggregatedText, extractResponseText(parsed), input.onDelta);
-        } else if (parsed.type === "response.completed") {
-          aggregatedText = syncResponseText(aggregatedText, extractResponseText(parsed.response), input.onDelta);
-          actualServiceTier = extractServiceTier(parsed.response) || actualServiceTier;
-          collectResponseToolTypes(parsed.response, usedTools);
-          streamFinished = true;
-        } else if (parsed.type === "response.failed" || parsed.type === "response.incomplete") {
-          const errorMessage =
-            extractResponseErrorMessage(parsed.response) || extractResponseErrorMessage(parsed) || "模型流式输出失败";
-          throw new Error(errorMessage);
-        }
+      for (const payload of sse.push(decoder.decode(value, { stream: true }))) {
+        processResponsePayload(payload);
+        if (streamFinished) break;
+      }
+    }
+    if (!streamFinished) {
+      for (const payload of sse.push(decoder.decode())) {
+        processResponsePayload(payload);
+        if (streamFinished) break;
+      }
+    }
+    if (!streamFinished) {
+      for (const payload of sse.flush()) {
+        processResponsePayload(payload);
+        if (streamFinished) break;
       }
     }
     if (streamFinished) {
@@ -786,37 +803,36 @@ async function streamChatCompletion(
   }
 
   const decoder = new TextDecoder();
-  let buffer = "";
+  const sse = createSseEventParser();
   let aggregatedText = "";
   let completed = false;
   let actualServiceTier: string | undefined;
   const requestedReasoningEffort = input.reasoningEffort || config.chatCompletionReasoningEffort;
 
+  const processChatPayload = (payload: string) => {
+    const event = parseChatCompletionStreamEvent(`data: ${payload}`);
+    completed ||= event.completed;
+    actualServiceTier = event.serviceTier || actualServiceTier;
+    if (event.delta) {
+      aggregatedText += event.delta;
+      input.onDelta(event.delta);
+    }
+  };
+
   try {
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const events = buffer.split("\n\n");
-      buffer = events.pop() || "";
-
-      for (const rawEvent of events) {
-        const event = parseChatCompletionStreamEvent(rawEvent);
-        completed ||= event.completed;
-        actualServiceTier = event.serviceTier || actualServiceTier;
-        if (event.delta) {
-          aggregatedText += event.delta;
-          input.onDelta(event.delta);
-        }
+      for (const payload of sse.push(decoder.decode(value, { stream: true }))) {
+        processChatPayload(payload);
       }
     }
 
-    const remaining = parseChatCompletionStreamEvent(buffer);
-    completed ||= remaining.completed;
-    actualServiceTier = remaining.serviceTier || actualServiceTier;
-    if (remaining.delta) {
-      aggregatedText += remaining.delta;
-      input.onDelta(remaining.delta);
+    for (const payload of sse.push(decoder.decode())) {
+      processChatPayload(payload);
+    }
+    for (const payload of sse.flush()) {
+      processChatPayload(payload);
     }
     if (input.requireCompleted && !completed) throw Object.assign(new Error("模型连接中断，未收到完成结果"), { code: "ECONNRESET" });
   } catch (error) {
@@ -943,14 +959,15 @@ async function chatCompleteWithConfigInner(
     throw new Error("当前模型接口是 Chat Completions，不能使用 Responses web_search 工具");
   }
 
-  if (config.wireApi === "chat_completions") {
+  if (config.wireApi === "chat_completions" || (!tools?.length && prefersNegotiatedChatCompletions(config))) {
     return createChatCompletion(config, messages, reasoningEffort, tools, options);
   }
 
   try {
     return await createResponse(config, messages, reasoningEffort, tools, options);
   } catch (error) {
-    if (!tools?.length && (config.wireApi === "auto" || shouldRetryResponsesAsChatCompletions(error))) {
+    if (!tools?.length && shouldRetryResponsesAsChatCompletions(error)) {
+      if (config.wireApi === "auto") rememberChatCompletionsEndpoint(config);
       return createChatCompletion(config, messages, reasoningEffort, tools, options);
     }
     throw error;
@@ -1183,10 +1200,14 @@ async function createVisionWithResponseFallback(
   frames: string[],
   options: ChatRequestOptions = {}
 ) {
+  if (prefersNegotiatedChatCompletions(config)) {
+    return createVisionChatCompletion(config, prompt, frames, options);
+  }
   try {
     return await createVisionResponse(config, prompt, frames, options);
   } catch (error) {
-    if (config.wireApi === "auto" || shouldRetryResponsesAsChatCompletions(error)) {
+    if (shouldRetryResponsesAsChatCompletions(error)) {
+      if (config.wireApi === "auto") rememberChatCompletionsEndpoint(config);
       return createVisionChatCompletion(config, prompt, frames, options);
     }
     throw error;
@@ -1596,17 +1617,27 @@ type WebResearchInput = {
   supportDocContext?: string;
 };
 
+type WebResearchAttemptResult = {
+  content: string;
+  warning?: string;
+};
+
 async function buildWebResearchContext(
   input: WebResearchInput,
-  options: WritePreparationOptions = {}
-) {
+  options: WritePreparationOptions & { allowFallback?: boolean } = {}
+): Promise<WebResearchAttemptResult> {
   const startedAt = Date.now();
   try {
     // The deadline includes cache waiting and all attempts, not just one HTTP call.
-    return await withWebResearchTimeout(async (signal) => {
+    const content = await withWebResearchTimeout(async (signal) => {
       const configs = await applyAiPolicy(getConfiguredWebResearchConfigs(), "web_research");
+      const normalizedPrompt = normalizeResearchPromptForCache(input.prompt, input.sourceText);
       const fingerprint = JSON.stringify({
-        version: 8, messages: buildWriterWebResearchMessages(input),
+        version: 9,
+        mode: input.mode,
+        prompt: normalizedPrompt,
+        sourceText: input.sourceText?.trim() || "",
+        supportDocContext: input.supportDocContext?.trim() || "",
         maxOutputTokens: WRITER_SEARCH_MAX_OUTPUT_TOKENS,
         configs: configs.map(({ baseUrl, responsesUrl, model, wireApi, serviceTier, reasoningEffort }) => ({ baseUrl, responsesUrl, model, wireApi, serviceTier, reasoningEffort }))
       });
@@ -1614,19 +1645,27 @@ async function buildWebResearchContext(
         content: await buildNativeWebResearchContext(input, { ...options, signal }, configs, startedAt), cacheable: true
       }), { ...options, signal });
     }, options.signal, WRITER_SEARCH_TIMEOUT_MS);
+    return { content };
   } catch (error) {
     if (options.signal?.aborted || error instanceof WriterResearchCacheError) throw error;
     logPipelineEvent("model.web-research-failure", {
       kind: classifyModelFailure(error).kind, diagnostic: modelFailureDiagnostic(error)
     });
+    const summary = summarizeWebResearchFailure(error) || (error instanceof Error ? error.message : "联网检索暂不可用");
+    if (options.allowFallback) {
+      const warning = `${summary}，已自动改用已有素材继续生成`;
+      options.onProgress?.(warning);
+      return { content: "", warning };
+    }
     const kind = classifyModelFailure(error).kind;
+    const timeoutSeconds = Math.round(WRITER_SEARCH_TIMEOUT_MS / 1000);
     const action = kind === "quota" ? "请检查搜索节点余额或切换可用节点。"
       : kind === "auth" ? "请检查搜索节点的密钥及访问权限。"
       : kind === "endpoint" ? "请检查搜索节点的 Responses 接口及模型配置。"
       : kind === "rate_limit" ? "请稍后重试，避免连续提交。"
-      : kind === "timeout" ? "联网阶段已达到 60 秒上限，请缩小检索范围或稍后重试。"
+      : kind === "timeout" ? `联网阶段已达到 ${timeoutSeconds} 秒上限，请缩小检索范围或稍后重试。`
       : "请重试，或关闭联网检索后使用已有素材写作。";
-    throw new Error(`${summarizeWebResearchFailure(error) || (error instanceof Error ? error.message : "模型联网检索失败")}，本次未生成草稿。${action}`, { cause: error });
+    throw new Error(`${summary}，本次未生成草稿。${action}`, { cause: error });
   }
 }
 
@@ -1695,13 +1734,15 @@ async function buildNativeWebResearchContext(
   configs: ChatRuntimeConfig[],
   startedAt: number
 ) {
+  const maxSeconds = Math.round(WRITER_SEARCH_TIMEOUT_MS / 1000);
   let stage = "正在联网搜索资料";
-  const report = () => options.onProgress?.(`${stage} · 已用 ${Math.floor((Date.now() - startedAt) / 1000)} 秒 / 最长 60 秒`);
+  const report = () => options.onProgress?.(`${stage} · 已用 ${Math.floor((Date.now() - startedAt) / 1000)} 秒 / 最长 ${maxSeconds} 秒`);
   report();
-  const heartbeat = setInterval(report, 10_000);
+  const heartbeat = setInterval(report, 8_000);
   try {
     const result = await streamWebResearchResponseText({
       messages: buildWriterWebResearchMessages(input), configs, tools: [{ type: "web_search" }],
+      reasoningEffort: configs[0]?.reasoningEffort || "low",
       maxOutputTokens: WRITER_SEARCH_MAX_OUTPUT_TOKENS,
       deadline: startedAt + WRITER_SEARCH_TIMEOUT_MS, maxAttempts: 2,
       signal: options.signal,
@@ -1915,6 +1956,7 @@ type StylePreparationOptions = {
 type WritePreparationOptions = {
   signal?: AbortSignal;
   onProgress?: (message: string) => void;
+  query?: string;
 };
 
 const emptyStyleAnalysisStats = (): StyleAnalysisStats => ({
@@ -1935,11 +1977,12 @@ function styleCardSignature() {
   return { ...styleAnalysisSignature(), cardVersion: STYLE_CARD_PROMPT_VERSION, selectionVersion: STYLE_REFERENCE_VERSION };
 }
 
-function accountStyleAnalysisCacheKey(sample: AccountStyleSample) {
+function accountStyleAnalysisCacheKey(sample: AccountStyleSample, samplePolicySig = "") {
   return shortHash(JSON.stringify({
     version: 1,
     promptVersion: STYLE_SAMPLE_ANALYSIS_PROMPT_VERSION,
     learning: styleAnalysisSignature(),
+    samplePolicySig,
     kind: "account-video",
     videoId: sample.video.id,
     title: sample.video.title,
@@ -1950,14 +1993,15 @@ function accountStyleAnalysisCacheKey(sample: AccountStyleSample) {
 function buildAccountStyleAnalysisTasks(
   platform: Platform,
   accountId: string,
-  samples: AccountStyleSample[]
+  samples: AccountStyleSample[],
+  samplePolicySig = ""
 ): StyleAnalysisTask[] {
   return samples.map((sample) => ({
     kind: "account-video" as const,
     sourceId: sample.video.id,
     title: sample.video.title,
     inputChars: sample.transcript.length,
-    cacheKey: accountStyleAnalysisCacheKey(sample),
+    cacheKey: accountStyleAnalysisCacheKey(sample, samplePolicySig),
     transcript: sample.transcript,
     readCache: () => readAccountStyleSampleAnalysis(platform, accountId, sample.video.id),
     saveCache: (cache) => saveAccountStyleSampleAnalysis(platform, accountId, sample.video.id, cache),
@@ -1999,10 +2043,10 @@ async function resolveStyleSampleAnalyses(tasks: StyleAnalysisTask[], options: S
     throwIfAborted(options.signal);
     const cached = options.force ? null : await task.readCache();
     if (isUsableStyleSampleAnalysisCache(cached, task.cacheKey)) {
-      parseStyleEvidence(cached.analysis, task.transcript, task.title);
+      const evidence = parseStyleEvidence(cached.analysis, task.transcript, task.title);
       analysisCachedCount += 1;
       emitProgress(task, "cached");
-      return styleAnalysisEntryFromCache(task, cached);
+      return styleAnalysisEntryFromCache(task, cached, evidence);
     }
     const result = await chatCompleteStrict(task.messages(), STYLE_REASONING_EFFORT, {
       policy: "account_sample",
@@ -2022,7 +2066,7 @@ async function resolveStyleSampleAnalyses(tasks: StyleAnalysisTask[], options: S
     await task.saveCache(cache);
     analysisGeneratedCount += 1;
     emitProgress(task, "generated");
-    return styleAnalysisEntryFromCache(task, cache);
+    return styleAnalysisEntryFromCache(task, cache, evidence);
   });
   return { entries, stats: {
     analysisCount: tasks.length,
@@ -2037,8 +2081,12 @@ function isUsableStyleSampleAnalysisCache(cache: StyleSampleAnalysisCache | null
   return Boolean(cache?.version === 1 && cache.cacheKey === cacheKey && cache.evidence && "summary" in cache.evidence && cache.analysis.trim());
 }
 
-function styleAnalysisEntryFromCache(task: StyleAnalysisTask, cache: StyleSampleAnalysisCache): StyleAnalysisEntry {
-  const evidence = parseStyleEvidence(cache.analysis, task.transcript, task.title);
+function styleAnalysisEntryFromCache(
+  task: StyleAnalysisTask,
+  cache: StyleSampleAnalysisCache,
+  preparsedEvidence?: ReturnType<typeof parseStyleEvidence>
+): StyleAnalysisEntry {
+  const evidence = preparsedEvidence ?? parseStyleEvidence(cache.analysis, task.transcript, task.title);
   return {
     citationId: task.sourceId,
     workHash: shortHash(task.transcript.replace(/\s+/gu, "")),
@@ -2067,6 +2115,54 @@ function mapWithConcurrency<T, R>(items: T[], concurrency: number, run: (item: T
     if (failure?.status === "rejected") throw failure.reason;
     return results;
   });
+}
+
+function formatStyleCorpusStats(stats: StyleCorpusStats) {
+  const lines = [`样本总数：${stats.sampleCount} 篇去重完整原稿`];
+  if (stats.shortFormatProfile && stats.longFormatProfile) {
+    lines.push(
+      `内容分型（明显双形态）：`,
+      `- 单事件/快爆/短中篇（${stats.shortFormatProfile.count} 篇）：典型约 ${stats.shortFormatProfile.min}—${stats.shortFormatProfile.max} 字（中位数 ${stats.shortFormatProfile.median} 字）`,
+      `- 多事件/周报/长篇（${stats.longFormatProfile.count} 篇）：典型约 ${stats.longFormatProfile.min}—${stats.longFormatProfile.max} 字（中位数 ${stats.longFormatProfile.median} 字）`
+    );
+  } else if (stats.lengthProfile) {
+    lines.push(
+      `篇幅分布：典型约 ${stats.lengthProfile.min}—${stats.lengthProfile.max} 字（中位数 ${stats.lengthProfile.median} 字）`
+    );
+  }
+  if (stats.avgSentenceChars > 0) {
+    lines.push(`平均单句长度：约 ${stats.avgSentenceChars} 字${stats.shortLineStyle ? "（偏短句高频断行节奏）" : ""}`);
+  }
+  if (stats.questionSentenceRatio > 0) {
+    lines.push(`问句占比：约 ${stats.questionSentenceRatio}%`);
+  }
+  return lines.join("\n");
+}
+
+function buildStyleOpeningExcerpts(samples: AccountStyleSample[], maxItems = 10) {
+  const shortOnes = samples.filter(s => s.transcript.replace(/\s+/gu, "").length <= 1600);
+  const longOnes = samples.filter(s => s.transcript.replace(/\s+/gu, "").length > 1600);
+  const selected: AccountStyleSample[] = [];
+  const seen = new Set<string>();
+  const add = (sample: AccountStyleSample) => {
+    if (seen.has(sample.video.id) || selected.length >= maxItems) return;
+    seen.add(sample.video.id);
+    selected.push(sample);
+  };
+  // Include short/single-topic openings first alongside high-heat long openings so every format is represented.
+  for (const s of shortOnes.slice(0, Math.min(5, Math.ceil(maxItems / 2)))) add(s);
+  for (const s of longOnes) add(s);
+  for (const s of samples) add(s);
+
+  return selected
+    .map(sample => ({
+      sourceId: sample.video.id,
+      title: sample.video.title,
+      chars: sample.transcript.replace(/\s+/gu, "").length,
+      opening: extractTranscriptOpening(sample.transcript, 240),
+      workHash: shortHash(sample.transcript.replace(/\s+/gu, ""))
+    }))
+    .filter(item => item.opening);
 }
 
 function formatStyleAnalysisCorpus(entries: StyleAnalysisEntry[]) {
@@ -2153,7 +2249,8 @@ export async function prepareAccountStyleContext(
     };
   }
 
-  const analysisTasks = buildAccountStyleAnalysisTasks(platform, accountId, samples);
+  const samplePolicySig = await aiPolicySignature(["account_sample"]);
+  const analysisTasks = buildAccountStyleAnalysisTasks(platform, accountId, samples, samplePolicySig);
   options.onAnalysisProgress?.({
     analysisCount: analysisTasks.length,
     analysisGeneratedCount: 0,
@@ -2165,15 +2262,33 @@ export async function prepareAccountStyleContext(
   });
   const analysis = await resolveStyleSampleAnalyses(analysisTasks, options);
   const corpus = formatStyleAnalysisCorpus(analysis.entries);
+  const corpusStats = formatStyleCorpusStats(computeStyleCorpusStats(samples.map(sample => sample.transcript)));
+  const openings = buildStyleOpeningExcerpts(samples);
+  const openingsBlock = openings
+    .map((item, idx) => `开场 ${idx + 1}｜来源:${item.sourceId}｜${item.title}（全文 ${item.chars} 字）\n${item.opening}`)
+    .join("\n\n---\n\n");
   const messages: ChatMessage[] = [
     { role: "system", content: styleCardInstruction() },
-    { role: "user", content: `账号：${account.name}\n平台：${platform}\n\n<analyses>\n${corpus}\n</analyses>` }
+    {
+      role: "user",
+      content: [
+        `账号：${account.name}\n平台：${platform}`,
+        `<stats>\n${corpusStats}\n</stats>`,
+        ...(openingsBlock ? [`<openings>\n${openingsBlock}\n</openings>`] : []),
+        `<analyses>\n${corpus}\n</analyses>`
+      ].join("\n\n")
+    }
   ];
+  const openingEvidence: StyleCardEvidence[] = openings.map(item => ({
+    sourceId: item.sourceId,
+    quote: item.opening,
+    workHash: item.workHash
+  }));
   return {
     platform, accountId, accountName: account.name, messages, fallback: currentStyle,
     ...sampleState, generationMode: "full", analysisStats: analysis.stats,
     previousStyleHash: shortHash(currentStyle),
-    evidenceQuotes: styleEvidenceQuotes(analysis.entries)
+    evidenceQuotes: [...styleEvidenceQuotes(analysis.entries), ...openingEvidence]
   };
 }
 
@@ -2425,15 +2540,23 @@ export async function prepareWriteCopyBatchContext(
 
   const userTask =
     normalizedInput.mode === "topic"
-      ? `请基于这个主题生成文案：\n${normalizedInput.prompt}\n\n本次素材：\n${normalizedInput.sourceText || ""}`
-      : `请按所选参考风格改写下面文案。改写要求：${normalizedInput.prompt}\n\n原文素材：\n${normalizedInput.sourceText || ""}`;
+      ? [
+          `写作要求：\n${normalizedInput.prompt}`,
+          ...(normalizedInput.sourceText?.trim() ? [`本次素材：\n${normalizedInput.sourceText}`] : [])
+        ].join("\n\n")
+      : `请按所选账号的真实风格重构下面素材。\n\n本次要求：\n${normalizedInput.prompt}\n\n本次素材：\n${normalizedInput.sourceText || ""}`;
   const supportDocContext = await measureWritePreparation(traceId, "support-documents", options, "正在读取支持文档", () => normalizedInput.supportDocLinks?.trim() ? buildSupportDocumentContext(normalizedInput.supportDocLinks, options) : Promise.resolve(""));
-  const webContext = normalizedInput.useWebResearch
-    ? await measureWritePreparation(traceId, "web-research", options, "正在检查联网检索缓存", () => buildWebResearchContext({ ...normalizedInput, supportDocContext }, options))
-    : "";
+  const webResearchAttempt = normalizedInput.useWebResearch
+    ? await measureWritePreparation(traceId, "web-research", options, "正在检查联网检索缓存", () =>
+      buildWebResearchContext({ ...normalizedInput, supportDocContext }, { ...options, allowFallback: true })
+    )
+    : { content: "" };
+  const webContext = webResearchAttempt.content;
+  const researchWarning = webResearchAttempt.warning;
 
+  const voiceQuery = [normalizedInput.prompt, normalizedInput.sourceText?.slice(0, 800)].filter(Boolean).join("\n");
   const preparation = await Promise.allSettled(styleInputs.map((reference, index) =>
-    measureWritePreparation(traceId, `style-preparation-${index + 1}`, options, "正在读取风格卡", () => resolveWriteStyleContext(reference, options))));
+    measureWritePreparation(traceId, `style-preparation-${index + 1}`, options, "正在读取风格卡与代表原稿", () => resolveWriteStyleContext(reference, { ...options, query: voiceQuery }))));
   throwIfAborted(options.signal);
   const styleContexts: WriteStyleContext[] = [];
   const preparationFailures: WriteVariantFailure[] = [];
@@ -2449,7 +2572,7 @@ export async function prepareWriteCopyBatchContext(
   const research = buildReferenceSummary({
     supportDocLinks: normalizedInput.supportDocLinks,
     supportDocContext,
-    useWebResearch: normalizedInput.useWebResearch,
+    useWebResearch: Boolean(normalizedInput.useWebResearch && webContext.trim()),
     webContext
   });
   const sourceDigest = buildWriteSourceDigest(normalizedInput);
@@ -2475,6 +2598,7 @@ export async function prepareWriteCopyBatchContext(
           writerContext: styleContext.snapshot,
           messages: buildInitialWriteMessages({ styleContext, supportDocContext, webContext, userTask }),
           research: variantResearch,
+          researchWarning,
           contextFingerprint,
           sourceDigest,
           draftBase: buildPreparedWriteDraftBase({
@@ -2489,6 +2613,7 @@ export async function prepareWriteCopyBatchContext(
       };
     }),
     research,
+    researchWarning,
     sourceDigest
   };
 }
@@ -2504,13 +2629,249 @@ function buildInitialWriteMessages(input: {
     {
       role: "user",
       content: [
-        `本篇风格卡（包含独立标注的用户表达偏好）：\n${formatWriteStyleContexts([input.styleContext], true)}`,
-        ...(input.supportDocContext ? [`本次支持文档资料：\n${input.supportDocContext}`] : []),
-        ...(writerResearchForWriting(input.webContext) ? [`本次联网可用资料：\n${writerResearchForWriting(input.webContext)}`] : []),
-        `本次任务与用户素材：\n${input.userTask}`
-      ].join("\n\n")
+        formatWriteStyleContexts([input.styleContext], true),
+        ...(input.supportDocContext ? [`## 本次支持文档资料\n\n${input.supportDocContext}`] : []),
+        ...(writerResearchForWriting(input.webContext) ? [`## 本次联网补充资料\n\n${writerResearchForWriting(input.webContext)}`] : []),
+        `## 本次写作任务与素材\n\n${input.userTask}`
+      ].join("\n\n---\n\n")
     }
   ];
+}
+
+export type WriteChatTurn = {
+  role: "user" | "assistant";
+  content: string;
+};
+
+export type WriteChatInput = {
+  styleRef: Extract<WriteStyleReferenceInput, { targetType: "account" }>;
+  messages: WriteChatTurn[];
+  useWebResearch?: boolean;
+  parentDraftId?: string;
+  sourceText?: string;
+  supportDocLinks?: string;
+  save?: boolean;
+};
+
+export type PreparedWriteChatContext = {
+  messages: ChatMessage[];
+  styleContext: WriteStyleContext;
+  research?: string;
+  researchWarning?: string;
+  reusedResearch?: boolean;
+  resolvedUserMessage: string;
+  sourceDigest: WriteSourceDigest;
+  contextFingerprint: string;
+  draftBase: Omit<AccountDraftInput, "content">;
+  sampleTitles: string[];
+  lengthProfile?: WriterLengthProfile | null;
+};
+
+export async function prepareWriteChatContext(
+  input: WriteChatInput,
+  options: WritePreparationOptions = {}
+): Promise<PreparedWriteChatContext> {
+  throwIfAborted(options.signal);
+  if (!input.messages.length) throw new Error("请输入对话内容");
+  const lastTurn = input.messages.at(-1);
+  if (!lastTurn || lastTurn.role !== "user" || !lastTurn.content.trim()) {
+    throw new Error("最后一轮必须包含用户输入内容");
+  }
+  if (input.useWebResearch) {
+    const capability = getWebResearchCapability();
+    if (!capability.available) throw new Error(capability.reason);
+  }
+
+  const traceId = randomUUID();
+  const combinedTurnSource = [lastTurn.content.trim(), input.sourceText?.trim(), input.supportDocLinks?.trim()].filter(Boolean).join("\n\n");
+  const separatedInput = splitWriterSourceInput(
+    [input.sourceText?.trim(), lastTurn.content.trim()].filter(Boolean).join("\n\n"),
+    input.supportDocLinks || ""
+  );
+  const extraction = extractRewriteSourceMaterial(separatedInput.sourceText);
+
+  const [resolvedExtraSource, parentDraft, supportDocContext] = await Promise.all([
+    (async () => {
+      if (extraction.pendingLinkCount <= 0) return "";
+      options.onProgress?.("正在转写链接里的视频文稿");
+      const transcribed = await resolveRewriteSourceMaterial(separatedInput.sourceText, { signal: options.signal });
+      if (transcribed.normalizedText && transcribed.normalizedText.trim() !== separatedInput.sourceText.trim()) {
+        return transcribed.normalizedText.trim();
+      }
+      return "";
+    })(),
+    (async () => {
+      if (!input.parentDraftId) return null;
+      try {
+        const resolved = await resolveDraft(input.parentDraftId);
+        return resolved.draft.targetType !== "project" ? resolved.draft : null;
+      } catch {
+        return null;
+      }
+    })(),
+    separatedInput.supportDocLinks.trim()
+      ? measureWritePreparation(traceId, "support-documents", options, "正在读取支持文档", () => buildSupportDocumentContext(separatedInput.supportDocLinks, options))
+      : Promise.resolve("")
+  ]);
+  throwIfAborted(options.signal);
+
+  const hasNewMaterial = Boolean(input.sourceText?.trim() || resolvedExtraSource || supportDocContext);
+  const reusedResearch = Boolean(
+    input.useWebResearch &&
+    shouldReuseExistingChatResearch({
+      existingResearch: parentDraft?.research,
+      userMessage: lastTurn.content,
+      hasNewMaterial
+    })
+  );
+
+  let webContext = "";
+  let researchWarning: string | undefined;
+  if (input.useWebResearch) {
+    if (reusedResearch) {
+      options.onProgress?.("已复用本对话的联网检索资料");
+    } else {
+      const attempt = await measureWritePreparation(traceId, "web-research", options, "正在联网检索资料", () =>
+        buildWebResearchContext(
+          {
+            mode: resolvedExtraSource || input.sourceText?.trim() ? "rewrite" : "topic",
+            prompt: lastTurn.content.trim(),
+            sourceText: resolvedExtraSource || input.sourceText?.trim() || undefined,
+            supportDocContext
+          },
+          { ...options, allowFallback: true }
+        )
+      );
+      webContext = attempt.content;
+      researchWarning = attempt.warning;
+    }
+  }
+
+  const voiceQuery = input.messages
+    .filter(turn => turn.role === "user")
+    .map(turn => turn.content)
+    .join("\n")
+    .slice(0, 1200);
+  const styleContext = await measureWritePreparation(traceId, "style-preparation", options, "正在载入风格卡与博主原稿", () =>
+    resolveWriteStyleContext(input.styleRef, { ...options, query: voiceQuery })
+  );
+
+  const systemContent = [
+    writerChatInstruction(),
+    "---",
+    formatWriteStyleContexts([styleContext], true)
+  ].join("\n\n");
+
+  const priorTurns = trimChatHistory(input.messages.slice(0, -1));
+  const latestUserParts: string[] = [];
+  if (input.sourceText?.trim() && !resolvedExtraSource) {
+    latestUserParts.push(`本次附带素材：\n${input.sourceText.trim()}`);
+  }
+  if (resolvedExtraSource) {
+    latestUserParts.push(`已解析/转写的素材内容：\n${resolvedExtraSource}`);
+  }
+  if (supportDocContext) {
+    latestUserParts.push(`已读取的支持文档资料：\n${supportDocContext}`);
+  }
+  if (writerResearchForWriting(webContext)) {
+    latestUserParts.push(`本次联网补充资料：\n${writerResearchForWriting(webContext)}`);
+  } else if (reusedResearch && parentDraft?.research && writerResearchForWriting(parentDraft.research)) {
+    latestUserParts.push(`已保存的联网参考资料：\n${writerResearchForWriting(parentDraft.research)}`);
+  }
+  latestUserParts.push(lastTurn.content.trim());
+  const latestUserContent = latestUserParts.join("\n\n---\n\n");
+
+  const messages: ChatMessage[] = [
+    { role: "system", content: systemContent },
+    ...priorTurns.map(turn => ({ role: turn.role, content: turn.content })),
+    { role: "user", content: latestUserContent }
+  ];
+
+  const research = buildReferenceSummary({
+    supportDocLinks: separatedInput.supportDocLinks || undefined,
+    supportDocContext,
+    useWebResearch: Boolean(input.useWebResearch && webContext.trim()),
+    webContext
+  });
+  const rawCombinedResearch = [parentDraft?.research, research].filter(Boolean).join("\n\n---\n\n");
+  const combinedResearch = rawCombinedResearch
+    ? (rawCombinedResearch.length > 24_000 ? rawCombinedResearch.slice(-24_000) : rawCombinedResearch)
+    : undefined;
+
+  const firstUserTurn = input.messages.find(turn => turn.role === "user")?.content.trim() || lastTurn.content.trim();
+  const sourceDigest = buildWriteSourceDigest({
+    mode: input.sourceText?.trim() || resolvedExtraSource ? "rewrite" : "topic",
+    prompt: firstUserTurn,
+    sourceText: resolvedExtraSource || input.sourceText || combinedTurnSource,
+    supportDocLinks: separatedInput.supportDocLinks || undefined,
+    useWebResearch: input.useWebResearch
+  });
+  const contextFingerprint = shortHash(JSON.stringify({
+    promptVersion: WRITER_CHAT_PROMPT_VERSION,
+    styleKey: writeStyleReferenceKey(styleContext.reference),
+    turns: input.messages.length,
+    snapshot: styleContext.snapshot?.styleHash
+  }));
+
+  const revisionNumber = parentDraft ? (parentDraft.version?.revision || 1) + 1 : 1;
+  const draftBase: Omit<AccountDraftInput, "content"> = {
+    targetType: "account",
+    platform: styleContext.reference.platform,
+    accountId: styleContext.reference.accountId,
+    accountName: styleContext.reference.accountName,
+    title: parentDraft?.title || makeTitleFromPrompt(firstUserTurn),
+    mode: input.sourceText?.trim() || resolvedExtraSource ? "rewrite" : "topic",
+    prompt: firstUserTurn,
+    originalSourceInput: parentDraft?.originalSourceInput || (input.sourceText?.trim() ? mergeWriterSourceInput(input.sourceText, input.supportDocLinks) : undefined),
+    input: parentDraft?.input || resolvedExtraSource || input.sourceText?.trim() || undefined,
+    supportDocLinks: separatedInput.supportDocLinks || parentDraft?.supportDocLinks || undefined,
+    research: combinedResearch,
+    sourceDigest,
+    writerContext: styleContext.snapshot,
+    styleRefs: [styleContext.reference],
+    styleRef: {
+      platform: styleContext.reference.platform,
+      accountId: styleContext.reference.accountId,
+      accountName: styleContext.reference.accountName,
+      videoIds: styleContext.reference.videoIds
+    },
+    version: {
+      sessionId: parentDraft?.version?.sessionId || `chat-${randomUUID()}`,
+      parentDraftId: parentDraft?.id,
+      revision: revisionNumber,
+      instruction: parentDraft ? lastTurn.content.trim().slice(0, 120) : undefined,
+      contextFingerprint,
+      promptVersion: WRITER_CHAT_PROMPT_VERSION,
+      origin: parentDraft ? "revision" : "generated"
+    }
+  };
+
+  return {
+    messages,
+    styleContext,
+    research: combinedResearch,
+    researchWarning,
+    reusedResearch,
+    resolvedUserMessage: lastTurn.content.trim(),
+    sourceDigest,
+    contextFingerprint,
+    draftBase,
+    sampleTitles: styleContext.snapshot?.samples.map(sample => sample.title) || [],
+    lengthProfile: styleContext.lengthProfile
+  };
+}
+
+function trimChatHistory(turns: WriteChatTurn[], maxTurns = 16, maxChars = 36_000): WriteChatTurn[] {
+  const sliced = turns.slice(-maxTurns);
+  const kept: WriteChatTurn[] = [];
+  let total = 0;
+  for (let i = sliced.length - 1; i >= 0; i -= 1) {
+    const turn = sliced[i];
+    if (kept.length > 0 && total + turn.content.length > maxChars) break;
+    kept.unshift(turn);
+    total += turn.content.length;
+  }
+  return kept;
 }
 
 async function prepareWriteRevisionContext(
@@ -2647,6 +3008,7 @@ type WriteStyleContext = {
   subtitle: string;
   style: string;
   sampleContext?: string;
+  lengthProfile?: WriterLengthProfile | null;
   snapshot?: WriterContextSnapshot;
 };
 
@@ -2661,29 +3023,75 @@ async function resolveWriteStyleContext(
     throw new Error(`「${account.name}」的风格卡还没生成（只有占位内容），不能按该风格出稿。请先在资料库生成风格卡，或取消这个风格后重试。`);
   }
   throwIfAborted(options.signal);
-  const context: WriteStyleContext = { reference: { targetType: "account", platform: account.platform, accountId: account.id, accountName: account.name },
-    title: account.name, subtitle: `账号风格｜${account.platform}`, style };
-  const snapshot: WriterContextSnapshot = {
-    schemaVersion: 1, promptVersion: WRITE_PROMPT_VERSION, referenceKey: writeStyleReferenceKey(context.reference),
-    styleText: context.style, styleHash: shortHash(context.style), samples: [], plan: null,
-    notes: ["直接使用风格卡与本次素材，不选样、不制定计划、不追加审核。"], preparedAt: nowIso()
+  const candidates = await getTopTranscriptSamples(account.platform, account.id, "all");
+  throwIfAborted(options.signal);
+  const { samples, lengthProfile } = selectWriterVoiceSamples(candidates, { query: options.query });
+  const referenceWithSamples: Extract<WriteStyleReference, { targetType: "account" }> = {
+    targetType: "account",
+    platform: account.platform,
+    accountId: account.id,
+    accountName: account.name,
+    videoIds: samples.length ? samples.map(sample => sample.id) : undefined
   };
-  options.onProgress?.(`已读取「${context.title}」的风格卡，准备直接出稿`);
-  return { ...context, snapshot };
+  const snapshot: WriterContextSnapshot = {
+    schemaVersion: 1,
+    promptVersion: WRITE_PROMPT_VERSION,
+    referenceKey: writeStyleReferenceKey(referenceWithSamples),
+    styleText: style,
+    styleHash: shortHash(style),
+    samples,
+    plan: null,
+    notes: samples.length
+      ? [`已载入 ${samples.length} 篇真实原稿样本${lengthProfile ? `（典型篇幅约 ${lengthProfile.min}—${lengthProfile.max} 字）` : ""}。`]
+      : ["当前账号暂无可用转写原稿，仅使用风格卡出稿。"],
+    preparedAt: nowIso()
+  };
+  const context: WriteStyleContext = {
+    reference: referenceWithSamples,
+    title: account.name,
+    subtitle: `账号风格｜${account.platform === "bilibili" ? "B站" : "抖音"}`,
+    style,
+    sampleContext: formatSnapshotSamples(snapshot),
+    lengthProfile,
+    snapshot
+  };
+  options.onProgress?.(
+    samples.length
+      ? `已读取「${context.title}」风格卡与 ${samples.length} 篇真实原稿`
+      : `已读取「${context.title}」的风格卡，准备出稿`
+  );
+  return context;
 }
 
 function formatSnapshotSamples(snapshot: WriterContextSnapshot) {
   if (!snapshot.samples.length) return "";
-  return JSON.stringify(snapshot.samples.map(s => ({ sourceId: s.id, title: s.title, expressionExample: s.text })));
+  return snapshot.samples
+    .map((sample, index) => `【原稿 ${index + 1}｜${sample.title || sample.id}（${sample.reason}）】\n${sample.text}`)
+    .join("\n\n");
 }
 
 function formatWriteStyleContexts(contexts: WriteStyleContext[], includeSamples: boolean) {
-  return contexts.map((context, index) => [
-    `## ${contexts.length > 1 ? `风格卡 ${index + 1}` : "风格卡"}｜${context.title}`,
-    context.subtitle,
-    `风格卡与独立偏好：\n${JSON.stringify(writerStyleParts(context.style))}`,
-    ...(includeSamples && context.sampleContext ? [`代表样本：\n${context.sampleContext}`] : [])
-  ].join("\n\n")).join("\n\n---\n\n");
+  return contexts.map((context, index) => {
+    const parts = writerStyleParts(context.style);
+    const sections = [
+      `## ${contexts.length > 1 ? `参考账号 ${index + 1}` : "参考账号"}｜${context.title}（${context.subtitle}）`
+    ];
+    if (context.lengthProfile && context.lengthProfile.count >= 2) {
+      sections.push(
+        `典型原稿篇幅参考：约 ${context.lengthProfile.min}—${context.lengthProfile.max} 字（中位数 ${context.lengthProfile.median} 字，基于该账号 ${context.lengthProfile.count} 篇转写稿统计；如用户指定字数，以用户要求为准）。`
+      );
+    }
+    if (parts.style) {
+      sections.push(`### 风格卡\n\n${parts.style}`);
+    }
+    if (parts.preferences.length) {
+      sections.push(`### 用户长期写作偏好（高于风格卡默认习惯，低于本轮明确要求）\n${parts.preferences.map(item => `- ${item}`).join("\n")}`);
+    }
+    if (includeSamples && context.sampleContext) {
+      sections.push(`### 博主真实原稿参考（仅学习真实口吻、句长、断句和节奏，严禁搬运旧事件、人名或具体事实）\n\n${context.sampleContext}`);
+    }
+    return sections.join("\n\n");
+  }).join("\n\n---\n\n");
 }
 
 function buildPreparedWriteDraftBase(input: {

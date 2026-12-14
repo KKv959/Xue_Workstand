@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { Clock3, ExternalLink, Flame, Zap } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import type { DouyinHotlistItem } from "@/lib/types";
 import {
   formatAge,
@@ -22,12 +22,14 @@ const HOTLIST_INITIAL_RENDER_COUNT = 24;
 const HOTLIST_RENDER_STEP = 24;
 const scoreFormatter = new Intl.NumberFormat("zh-CN");
 
-export function HotlistTable({
+export const HotlistTable = memo(function HotlistTable({
   items,
-  showGlobalRank
+  showGlobalRank,
+  resetKey
 }: {
   items: { item: DouyinHotlistItem; displayRank: number }[];
   showGlobalRank: boolean;
+  resetKey: string;
 }) {
   const listRef = useRef<HTMLDivElement | null>(null);
   const loadMoreRef = useRef<HTMLButtonElement | null>(null);
@@ -44,7 +46,7 @@ export function HotlistTable({
   useEffect(() => {
     setRenderCount(HOTLIST_INITIAL_RENDER_COUNT);
     listRef.current?.scrollTo({ left: 0, top: 0 });
-  }, [items, showGlobalRank]);
+  }, [resetKey, showGlobalRank]);
 
   useEffect(() => {
     const root = listRef.current;
@@ -148,7 +150,7 @@ export function HotlistTable({
       ) : null}
     </div>
   );
-}
+});
 
 export function HotlistLoadingRows() {
   return (

@@ -13,8 +13,7 @@ export async function GET(
     const { jobId } = await params;
     return { job: await getJob(jobId) };
   }, {
-    fallbackMessage: "读取任务失败",
-    status: 404
+    fallbackMessage: "读取任务失败"
   });
 }
 

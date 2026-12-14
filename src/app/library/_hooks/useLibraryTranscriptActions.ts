@@ -163,8 +163,7 @@ export function useLibraryTranscriptActions({
       setTranscriptStale(false);
       setMessage(result.previousVersionCreated ? "转写稿已保存，旧稿已归档到历史版本。" : "转写稿已保存。", "success");
       onSaved();
-      await refresh();
-      await reloadSelectedAccountDetail({ force: true });
+      await Promise.all([refresh(), reloadSelectedAccountDetail({ force: true })]);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "保存转写稿失败", "error");
     } finally {
@@ -193,8 +192,7 @@ export function useLibraryTranscriptActions({
       setTranscriptComplete(true);
       setTranscriptStale(false);
       setMessage("已恢复转写历史版本。", "success");
-      await refresh();
-      await reloadSelectedAccountDetail({ force: true });
+      await Promise.all([refresh(), reloadSelectedAccountDetail({ force: true })]);
     } catch (err) {
       setMessage(err instanceof Error ? err.message : "恢复转写历史版本失败", "error");
     } finally {

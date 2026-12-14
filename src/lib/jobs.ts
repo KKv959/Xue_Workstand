@@ -72,10 +72,13 @@ type JobRuntime = {
   changeEpoch: string;
   changeRevision: number;
   changeLog: Array<{ revision: number; jobId: string; removed?: boolean }>;
+  lastPersistAt: Map<string, number>;
+  prunePromise?: Promise<void>;
 };
 
 type PatchJobOptions = {
   persist?: boolean;
+  throttlePersistMs?: number;
   recordSavedData?: boolean;
   beforePatch?: (current: JobRecord) => void;
 };
@@ -109,6 +112,7 @@ const runtime = (() => {
     existing.changeEpoch ||= "";
     existing.changeRevision ||= 0;
     existing.changeLog ||= [];
+    existing.lastPersistAt ||= new Map();
     return existing;
   }
 
@@ -124,7 +128,8 @@ const runtime = (() => {
     summaryCache: null,
     changeEpoch: "",
     changeRevision: 0,
-    changeLog: []
+    changeLog: [],
+    lastPersistAt: new Map()
   };
   globalJobs.__styleWorkbenchJobs = created;
   return created;
@@ -194,17 +199,42 @@ export function getJobRecoveryErrors() {
     .map(([target, message]) => [path.basename(target, ".json"), message]));
 }
 
+const JOB_MEMORY_TERMINAL_LIMIT = 40;
+const JOB_DATA_CHANGE_PERSIST_THROTTLE_MS = 3000;
+
+function trimRuntimeRecords() {
+  if (runtime.records.size <= JOB_MEMORY_TERMINAL_LIMIT) return;
+  let terminalCount = 0;
+  for (const job of runtime.records.values()) {
+    if (isTerminalJob(job) && !isJobExecuting(job.id)) terminalCount += 1;
+  }
+  if (terminalCount <= JOB_MEMORY_TERMINAL_LIMIT) return;
+  let excess = terminalCount - JOB_MEMORY_TERMINAL_LIMIT;
+  for (const [id, job] of runtime.records) {
+    if (excess <= 0) break;
+    if (!isTerminalJob(job) || isJobExecuting(id)) continue;
+    runtime.records.delete(id);
+    runtime.lastPersistAt.delete(id);
+    excess -= 1;
+  }
+}
+
 async function writeJob(job: JobRecord, options: PatchJobOptions = {}) {
   const target = jobJsonPath(job.id);
-  job = { ...parseStoredRecord<JobRecord>(target, job, "job"), schemaVersion: STORAGE_SCHEMA_VERSION };
+  const shouldPersist = options.persist !== false;
   let recordForMemory = job;
-  if (options.persist !== false) {
+  if (shouldPersist) {
+    job = { ...parseStoredRecord<JobRecord>(target, job, "job"), schemaVersion: STORAGE_SCHEMA_VERSION };
+    recordForMemory = job;
     const persisted = compactJobForPersistence(job, jobResultPersistBytes());
     await writeJsonFile(target, persisted);
+    runtime.lastPersistAt.set(job.id, Date.now());
     if (isTerminalJob(persisted)) recordForMemory = persisted;
     await updateJobSummaryCacheEntry(persisted, target);
   }
+  runtime.records.delete(job.id);
   runtime.records.set(job.id, recordForMemory);
+  if (isTerminalJob(recordForMemory)) trimRuntimeRecords();
   recordJobChange(job.id);
 }
 
@@ -231,7 +261,20 @@ async function patchJob(jobId: string, patch: Partial<JobRecord>, options: Patch
         progress: next.progress
       });
     }
-    await writeJob(next, options);
+    let effectiveOptions = options;
+    if (
+      options.persist !== false
+      && options.throttlePersistMs
+      && !isTerminalJob(next)
+      && next.status === current.status
+      && next.stage === current.stage
+    ) {
+      const lastPersisted = runtime.lastPersistAt.get(jobId) || 0;
+      if (Date.now() - lastPersisted < options.throttlePersistMs) {
+        effectiveOptions = { ...options, persist: false };
+      }
+    }
+    await writeJob(next, effectiveOptions);
     if (shouldRecordJobEvent(current, next, patch)) {
       logJobTransition(current, next);
     }
@@ -251,10 +294,12 @@ function queueJobPatch(jobId: string, patch: Partial<JobRecord>, transient = fal
 function patchJobWithDataChange(
   jobId: string,
   patch: Partial<JobRecord>,
-  dataChange: Omit<NonNullable<JobRecord["dataChange"]>, "at">
+  dataChange: Omit<NonNullable<JobRecord["dataChange"]>, "at">,
+  options: { throttlePersistMs?: number } = {}
 ) {
   return patchJob(jobId, patch, {
     recordSavedData: true,
+    throttlePersistMs: options.throttlePersistMs,
     beforePatch(current) {
       patch.dataRevision = (current.dataRevision || 0) + 1;
       patch.dataChange = { ...dataChange, at: nowIso() };
@@ -455,15 +500,29 @@ export async function listJobSummaryChanges(cursor?: string) {
   }
   const latestById = new Map<string, { revision: number; removed?: boolean }>();
   for (const change of changes) latestById.set(change.jobId, change);
-  const current = new Map((await listJobSummaries()).map((job) => [job.id, job]));
+
+  const updatedJobs: JobListItem[] = [];
+  const removedJobIds: string[] = [];
+  for (const [jobId, change] of latestById.entries()) {
+    if (change.removed) {
+      removedJobIds.push(jobId);
+      continue;
+    }
+    const memJob = runtime.records.get(jobId);
+    let summary: JobListItem | null = memJob ? toJobListItem(memJob) : null;
+    if (!summary) {
+      const cached = runtime.summaryCache?.byId.get(jobId);
+      summary = cached ? toJobListItem(cached) : await readJobSummary(jobJsonPath(jobId));
+    }
+    if (!summary || !isJobKindAllowedForAppMode(summary.kind)) {
+      removedJobIds.push(jobId);
+      continue;
+    }
+    updatedJobs.push(summary);
+  }
   return {
-    jobs: [...latestById.entries()]
-      .filter(([, change]) => !change.removed)
-      .map(([jobId]) => current.get(jobId))
-      .filter((job): job is JobListItem => Boolean(job)),
-    removedJobIds: [...latestById.entries()]
-      .filter(([jobId, change]) => change.removed || !current.has(jobId))
-      .map(([jobId]) => jobId),
+    jobs: updatedJobs,
+    removedJobIds,
     cursor: currentCursor,
     reset: false
   };
@@ -478,7 +537,7 @@ export async function getJob(jobId: string) {
   }
 
   const job = await readJobRecord(jobJsonPath(jobId));
-  if (!job) throw new Error("找不到任务记录");
+  if (!job) throw Object.assign(new Error("找不到任务记录"), { statusCode: 404 });
   assertJobKindAllowedForAppMode(job.kind);
   runtime.records.set(job.id, job);
   return withJobRecoveryError(job);
@@ -616,18 +675,28 @@ async function runJob(jobId: string, input: JobStartInput) {
       });
       return;
     }
-    await patchJob(jobId, {
+    const failedPatch: Partial<JobRecord> = {
       status: "failed",
       progress: 100,
       stage: "failed",
       message: "任务失败",
       error: error instanceof Error ? error.message : "任务失败，请稍后重试。",
       completedAt: nowIso()
-    });
+    };
+    try {
+      await patchJob(jobId, failedPatch);
+    } catch (persistError) {
+      reportJobPersistenceError(jobId, persistError);
+      await patchJob(jobId, failedPatch, { persist: false }).catch(() => undefined);
+    }
     await pruneJobHistory();
   } finally {
+    const wasCancelled = runtime.cancelRequests.has(jobId);
     runtime.abortControllers.delete(jobId);
     runtime.cancelRequests.delete(jobId);
+    if (wasCancelled && input.kind !== "engagement") {
+      await removeJobPayload(jobId).catch(() => undefined);
+    }
   }
 }
 
@@ -1148,7 +1217,7 @@ async function runHotlistRefreshJob(jobId: string, start: Extract<JobStartInput,
       }, {
         resource: "douyin-hotlist",
         accountId: account.accountId
-      });
+      }, { throttlePersistMs: JOB_DATA_CHANGE_PERSIST_THROTTLE_MS });
     }
   });
   throwIfCancelled(jobId);
@@ -1289,7 +1358,7 @@ async function runGrossMarginRefreshJob(jobId: string, start: Extract<JobStartIn
       }, {
         resource: "gross-margin",
         recordId: progress.record.id
-      });
+      }, { throttlePersistMs: JOB_DATA_CHANGE_PERSIST_THROTTLE_MS });
     }
   });
   throwIfCancelled(jobId);
@@ -1303,27 +1372,45 @@ async function runGrossMarginRefreshJob(jobId: string, start: Extract<JobStartIn
 
 export async function cancelJob(jobId: string) {
   await ensureInitialized();
-  const current = await getJob(jobId);
+  let wasActive = false;
+  let currentKind: JobKind | undefined;
 
-  if (current.status === "completed" || current.status === "failed" || current.status === "cancelled" || current.status === "interrupted") {
-    throw new Error("任务已结束，无法停止");
-  }
+  const next = await enqueueJobWrite(jobId, async () => {
+    const current = runtime.records.get(jobId) || await readJobRecord(jobJsonPath(jobId));
+    if (!current) throw new Error("找不到任务记录");
+    if (isTerminalJob(current)) {
+      throw new Error("任务已结束，无法停止");
+    }
+    currentKind = current.kind;
+    wasActive = runtime.active.has(jobId) || runtime.abortControllers.has(jobId);
+    if (wasActive) runtime.cancelRequests.add(jobId);
+    runtime.pending.delete(jobId);
+    runtime.abortControllers.get(jobId)?.abort(new CancelledJobError());
 
-  const isActive = runtime.active.has(jobId) || runtime.abortControllers.has(jobId);
-  if (isActive) runtime.cancelRequests.add(jobId);
-  runtime.pending.delete(jobId);
-  runtime.abortControllers.get(jobId)?.abort(new CancelledJobError());
-
-  const next = await patchJob(jobId, {
-    status: "cancelled",
-    stage: "cancelled",
-    message: "任务已停止",
-    error: undefined,
-    completedAt: nowIso()
+    const updated: JobRecord = {
+      ...current,
+      status: "cancelled",
+      stage: "cancelled",
+      message: "任务已停止",
+      error: undefined,
+      completedAt: nowIso(),
+      updatedAt: nowIso()
+    };
+    updated.events = appendJobEvent(current.events, {
+      at: updated.updatedAt,
+      status: updated.status,
+      stage: updated.stage,
+      message: updated.message,
+      progress: updated.progress
+    });
+    await writeJob(updated);
+    logJobTransition(current, updated);
+    return updated;
   });
-  if (current.kind !== "engagement") await removeJobPayload(jobId);
+
+  if (!wasActive && currentKind !== "engagement") await removeJobPayload(jobId);
   await pruneJobHistory();
-  pumpJobQueue();
+  if (!wasActive) pumpJobQueue();
   return next;
 }
 
@@ -1621,6 +1708,14 @@ function jobResultPersistBytes() {
 }
 
 async function pruneJobHistory() {
+  if (runtime.prunePromise) return runtime.prunePromise;
+  runtime.prunePromise = runPruneJobHistory().finally(() => {
+    runtime.prunePromise = undefined;
+  });
+  return runtime.prunePromise;
+}
+
+async function runPruneJobHistory() {
   const limit = jobHistoryLimit();
   const maxBytes = jobHistoryMaxBytes();
   const jobs = await listJobSummariesFromDisk();
@@ -1653,17 +1748,23 @@ async function pruneJobHistory() {
   await Promise.all(
     removable.map(async (job) => {
       runtime.records.delete(job.id);
+      runtime.lastPersistAt.delete(job.id);
       runtime.pending.delete(job.id);
       await fs.rm(job.filePath, { force: true }).catch(() => undefined);
       await removeJobPayload(job.id);
       recordJobChange(job.id, true);
     })
   );
-  invalidateJobSummaryCache();
-}
-
-function invalidateJobSummaryCache() {
-  runtime.summaryCache = null;
+  const cached = runtime.summaryCache;
+  if (cached && cached.dir === jobsPath()) {
+    for (const job of removable) {
+      if (cached.byId.delete(job.id)) {
+        cached.fileCount = Math.max(0, cached.fileCount - 1);
+      }
+    }
+    const stats = await fs.stat(cached.dir).catch(() => null);
+    if (stats && runtime.summaryCache === cached) cached.mtimeMs = stats.mtimeMs;
+  }
 }
 
 async function writeJobPayload(jobId: string, input: JobStartInput) {

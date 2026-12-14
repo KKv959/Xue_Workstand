@@ -15,7 +15,7 @@ type LibraryContextValue = {
 
 const LibraryContext = createContext<LibraryContextValue | null>(null);
 let libraryOverviewCache: LibraryOverviewResponse | null = null;
-let libraryOverviewRequest: Promise<LibraryOverviewResponse> | null = null;
+let libraryOverviewRequest: { force: boolean; promise: Promise<LibraryOverviewResponse> } | null = null;
 let libraryOverviewRequestSeq = 0;
 
 export function invalidateLibraryOverviewCache() {
@@ -107,8 +107,12 @@ export function preloadLibraryOverview(bootstrap: boolean, query = "") {
 }
 
 function loadLibraryOverview(force: boolean, bootstrap: boolean, query: string) {
-  if (libraryOverviewRequest) return libraryOverviewRequest;
-  if (!force && libraryOverviewCache) return Promise.resolve(libraryOverviewCache);
+  if (force) {
+    if (libraryOverviewRequest?.force) return libraryOverviewRequest.promise;
+  } else {
+    if (libraryOverviewRequest) return libraryOverviewRequest.promise;
+    if (libraryOverviewCache) return Promise.resolve(libraryOverviewCache);
+  }
 
   const requestSeq = libraryOverviewRequestSeq + 1;
   libraryOverviewRequestSeq = requestSeq;
@@ -130,9 +134,9 @@ function loadLibraryOverview(force: boolean, bootstrap: boolean, query: string) 
       return library;
     })
     .finally(() => {
-      if (libraryOverviewRequest === request) libraryOverviewRequest = null;
+      if (libraryOverviewRequest?.promise === request) libraryOverviewRequest = null;
     });
-  libraryOverviewRequest = request;
+  libraryOverviewRequest = { force, promise: request };
   return request;
 }
 

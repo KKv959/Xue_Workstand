@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from "./concurrency";
 import {
   extractRewriteSourceMaterial,
   RewriteSourceExtraction,
@@ -19,37 +20,47 @@ export async function resolveRewriteSourceMaterial(
   const extracted = extractRewriteSourceMaterial(input);
   if (!extracted.materials.some((material) => material.urls.length)) return extracted;
 
-  const materials = await Promise.all(
-    extracted.materials.map(async (material) => {
+  const materials = await mapWithConcurrency(
+    extracted.materials,
+    2,
+    async (material) => {
       if (!sourceMaterialNeedsTranscription(material)) return material;
 
-      const transcriptBlocks: string[] = [];
-      const errors: string[] = [];
-      for (const url of material.urls) {
-        throwIfAborted(options.signal);
-        if (options.linkMode === "video-only" && !isSupportedVideoSourceLink(url)) continue;
-        try {
-          const result = await transcribeLinkSource({
-            url,
-            titleHint: material.text,
-            signal: options.signal
-          });
-          if (result.source === "metadata" || !result.text.trim()) {
-            throw new Error(result.fallbackReason || "只解析到视频标题，没有取得可用视频文稿。");
+      const candidateUrls = material.urls.filter(
+        (url) => !(options.linkMode === "video-only" && !isSupportedVideoSourceLink(url))
+      );
+      const outcomes = await mapWithConcurrency(
+        candidateUrls,
+        2,
+        async (url) => {
+          throwIfAborted(options.signal);
+          try {
+            const result = await transcribeLinkSource({
+              url,
+              titleHint: material.text,
+              signal: options.signal
+            });
+            if (result.source === "metadata" || !result.text.trim()) {
+              throw new Error(result.fallbackReason || "只解析到视频标题，没有取得可用视频文稿。");
+            }
+            return { ok: true as const, text: formatLinkTranscript(result) };
+          } catch (error) {
+            if (isAbortError(error, options.signal)) throw error;
+            return { ok: false as const, error: `${url}：${error instanceof Error ? error.message : "链接转写失败"}` };
           }
-          transcriptBlocks.push(formatLinkTranscript(result));
-        } catch (error) {
-          if (isAbortError(error, options.signal)) throw error;
-          errors.push(`${url}：${error instanceof Error ? error.message : "链接转写失败"}`);
-        }
-      }
+        },
+        { signal: options.signal }
+      );
+      const transcriptBlocks = outcomes.filter((item) => item.ok).map((item) => item.text);
+      const errors = outcomes.filter((item) => !item.ok).map((item) => item.error);
 
       return {
         ...material,
         transcribedText: transcriptBlocks.join("\n\n").trim(),
         transcriptionError: errors.join("\n")
       } satisfies SourceMaterial;
-    })
+    },
+    { signal: options.signal }
   );
 
   const linkMaterials = materials.filter((material) => material.urls.length);

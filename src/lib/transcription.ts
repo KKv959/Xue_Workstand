@@ -648,19 +648,6 @@ export async function prepareLinkSourceDownload(input: {
     };
   }
 
-  if (media.platform === "bilibili") {
-    throwIfAborted(options.signal);
-    const downloaded = await downloadRemoteVideoAsset(media, `${baseName}.mp4`, options);
-    throwIfAborted(options.signal);
-    return {
-      kind: input.kind,
-      fileName: `${baseName}.mp4`,
-      contentType: "video/mp4",
-      filePath: downloaded.filePath,
-      cleanupTargets: [downloaded.filePath]
-    };
-  }
-
   throwIfAborted(options.signal);
   const downloaded = await downloadRemoteVideoAsset(media, `${baseName}.mp4`, options);
   throwIfAborted(options.signal);
@@ -849,15 +836,17 @@ export async function transcribeWithVolcengine(
     }
   };
 
+  const serializedBody = JSON.stringify(body);
+
   const startedAt = Date.now();
-  let attempt = 0;
+  const taskId = randomUUID();
+  const headers = buildVolcengineHeaders(config, taskId);
   let lastError: unknown;
+  let submitted = false;
 
-  while (attempt <= config.retryCount) {
-    const taskId = randomUUID();
-    const headers = buildVolcengineHeaders(config, taskId);
-    const attemptPrefix = attempt > 0 ? `retry-${attempt + 1}-` : "";
-
+  // 1) 提交阶段单独重试，确保提交成功后 query 瞬时故障不会重新 submit 造成重复计费。
+  for (let submitAttempt = 0; submitAttempt <= config.retryCount; submitAttempt += 1) {
+    const attemptPrefix = submitAttempt > 0 ? `retry-${submitAttempt + 1}-` : "";
     try {
       const submitStartedAt = Date.now();
       const submitResponse = await fetchWithTimeout(
@@ -865,72 +854,98 @@ export async function transcribeWithVolcengine(
         {
           method: "POST",
           headers,
-          body: JSON.stringify(body)
+          body: serializedBody
         },
         config.timeoutMs,
         options.signal
       );
       await assertVolcengineResponse(submitResponse, "提交火山引擎转写任务", ["20000000"]);
       timings.push({ stage: `${attemptPrefix}volcengine-submit`, ms: Date.now() - submitStartedAt });
-
-      const queryStartedAt = Date.now();
-      let pollWaitMs = 0;
-      let queryRequestMs = 0;
-      for (let pollAttempt = 0; pollAttempt < config.maxPollAttempts; pollAttempt += 1) {
-        throwIfAborted(options.signal);
-        if (pollAttempt > 0) {
-          const waitStartedAt = Date.now();
-          await sleep(config.pollIntervalMs, options.signal);
-          pollWaitMs += Date.now() - waitStartedAt;
-        }
-        const queryRequestStartedAt = Date.now();
-        const queryResponse = await fetchWithTimeout(
-          config.queryUrl,
-          {
-            method: "POST",
-            headers,
-            body: "{}"
-          },
-          config.timeoutMs,
-          options.signal
-        );
-        queryRequestMs += Date.now() - queryRequestStartedAt;
-        const statusCode = getVolcengineHeader(queryResponse, "X-Api-Status-Code");
-        if (statusCode === "20000001" || statusCode === "20000002") continue;
-        await assertVolcengineResponse(queryResponse, "查询火山引擎转写结果", ["20000000"]);
-        const data = (await queryResponse.json()) as unknown;
-        const text = extractVolcengineTranscript(data);
-        if (!text.trim()) {
-          throw new Error("火山引擎没有返回转写文本");
-        }
-        timings.push({ stage: `${attemptPrefix}volcengine-query-requests`, ms: queryRequestMs });
-        if (pollWaitMs) timings.push({ stage: `${attemptPrefix}volcengine-poll-wait`, ms: pollWaitMs });
-        timings.push({ stage: `${attemptPrefix}volcengine-query`, ms: Date.now() - queryStartedAt });
-        const segments = extractVolcengineSegments(data);
-        return {
-          text: text.trim(),
-          timings,
-          durationSec: segments.length ? segments[segments.length - 1].endSec : undefined,
-          segments
-        };
-      }
-
-      throw new Error("火山引擎转写任务查询超时，请稍后重试。");
+      submitted = true;
+      break;
     } catch (error) {
       if (isAbortError(error)) throw error;
       lastError = error;
-      if (!shouldRetryVolcengineError(error) || attempt >= config.retryCount) {
+      if (!shouldRetryVolcengineError(error) || submitAttempt >= config.retryCount) {
         break;
       }
-      const backoffMs = 1200 * (attempt + 1);
+      const backoffMs = 1200 * (submitAttempt + 1);
       timings.push({ stage: `${attemptPrefix}volcengine-retry-wait`, ms: backoffMs });
       await sleep(backoffMs, options.signal);
-      attempt += 1;
+    }
+  }
+
+  if (!submitted) {
+    timings.push({ stage: "volcengine-total-attempts", ms: Date.now() - startedAt });
+    throw lastError instanceof Error ? lastError : new Error("火山引擎转写失败");
+  }
+
+  // 2) 查询阶段复用已提交 taskId；遇瞬时故障原地重试查询并采用渐进轮询间隔。
+  const queryStartedAt = Date.now();
+  let pollWaitMs = 0;
+  let queryRequestMs = 0;
+  let consecutiveQueryErrors = 0;
+  for (let pollAttempt = 0; pollAttempt < config.maxPollAttempts; pollAttempt += 1) {
+    throwIfAborted(options.signal);
+    if (pollAttempt > 0) {
+      const waitStartedAt = Date.now();
+      const adaptiveWaitMs = Math.min(
+        Math.max(config.pollIntervalMs, 1000) * (pollAttempt < 5 ? 1 : pollAttempt < 15 ? 2 : 3),
+        Math.max(config.pollIntervalMs, 3000)
+      );
+      await sleep(adaptiveWaitMs, options.signal);
+      pollWaitMs += Date.now() - waitStartedAt;
+    }
+    try {
+      const queryRequestStartedAt = Date.now();
+      const queryResponse = await fetchWithTimeout(
+        config.queryUrl,
+        {
+          method: "POST",
+          headers,
+          body: "{}"
+        },
+        config.timeoutMs,
+        options.signal
+      );
+      queryRequestMs += Date.now() - queryRequestStartedAt;
+      const statusCode = getVolcengineHeader(queryResponse, "X-Api-Status-Code");
+      if (statusCode === "20000001" || statusCode === "20000002") {
+        consecutiveQueryErrors = 0;
+        continue;
+      }
+      await assertVolcengineResponse(queryResponse, "查询火山引擎转写结果", ["20000000"]);
+      const data = (await queryResponse.json()) as unknown;
+      const text = extractVolcengineTranscript(data);
+      if (!text.trim()) {
+        throw new Error("火山引擎没有返回转写文本");
+      }
+      timings.push({ stage: "volcengine-query-requests", ms: queryRequestMs });
+      if (pollWaitMs) timings.push({ stage: "volcengine-poll-wait", ms: pollWaitMs });
+      timings.push({ stage: "volcengine-query", ms: Date.now() - queryStartedAt });
+      const segments = extractVolcengineSegments(data);
+      return {
+        text: text.trim(),
+        timings,
+        durationSec: segments.length ? segments[segments.length - 1].endSec : undefined,
+        segments
+      };
+    } catch (error) {
+      if (isAbortError(error)) throw error;
+      lastError = error;
+      if (!shouldRetryVolcengineError(error) || consecutiveQueryErrors >= config.retryCount) {
+        timings.push({ stage: "volcengine-total-attempts", ms: Date.now() - startedAt });
+        throw error;
+      }
+      consecutiveQueryErrors += 1;
+      const backoffMs = 1200 * consecutiveQueryErrors;
+      timings.push({ stage: `query-retry-${consecutiveQueryErrors}-wait`, ms: backoffMs });
+      await sleep(backoffMs, options.signal);
     }
   }
 
   timings.push({ stage: "volcengine-total-attempts", ms: Date.now() - startedAt });
-  throw lastError instanceof Error ? lastError : new Error("火山引擎转写失败");
+  throw new Error("火山引擎转写任务查询超时，请稍后重试。");
 }
 
 export async function prepareAudioForVolcengine(mediaPath: string, options: AbortableOptions = {}): Promise<{
@@ -983,6 +998,9 @@ async function assertVolcengineResponse(response: Response, action: string, okCo
 
   const body = await response.text().catch(() => "");
   const logId = getVolcengineHeader(response, "X-Tt-Logid");
+  if (statusCode === "45000030" || /requested resource not granted/i.test(`${message} ${body}`)) {
+    throw new Error(`${action}失败：火山引擎转写资源未开通或配额/权限不足（${statusCode || `HTTP ${response.status}`}），请检查控制台 VOLCENGINE_ASR_RESOURCE_ID 与账号余量。`);
+  }
   const detail = [
     statusCode ? `状态码 ${statusCode}` : `HTTP ${response.status}`,
     message || "",
@@ -1727,7 +1745,7 @@ async function mergeRemoteVideoAndAudio(
   fileName: string,
   options: AbortableOptions = {}
 ) {
-  const target = path.join(os.tmpdir(), `style-library-${Date.now()}-${fileName}`);
+  const target = path.join(os.tmpdir(), `style-library-${randomUUID()}-${fileName}`);
   const args = [
     "-hide_banner",
     "-loglevel",
@@ -1756,7 +1774,7 @@ async function mergeRemoteVideoAndAudio(
 }
 
 async function downloadRemoteMuxedVideo(url: string, fileName: string, options: AbortableOptions = {}) {
-  const target = path.join(os.tmpdir(), `style-library-${Date.now()}-${fileName}`);
+  const target = path.join(os.tmpdir(), `style-library-${randomUUID()}-${fileName}`);
   const args = [
     "-hide_banner",
     "-loglevel",
@@ -1867,7 +1885,7 @@ async function downloadRemoteAudio(url: string, fileName: string, options: Abort
 }
 
 async function extractLocalAudio(mediaPath: string, fileName: string, options: AbortableOptions = {}) {
-  const target = path.join(os.tmpdir(), `style-library-${Date.now()}-${fileName}`);
+  const target = path.join(os.tmpdir(), `style-library-${randomUUID()}-${fileName}`);
   const args = [
     "-hide_banner",
     "-loglevel",

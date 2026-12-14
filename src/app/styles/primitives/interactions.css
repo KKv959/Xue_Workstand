@@ -87,16 +87,6 @@
   transition-timing-function: var(--ease-press);
 }
 
-@keyframes workbench-sheen {
-  from {
-    transform: translateX(-100%);
-  }
-
-  to {
-    transform: translateX(100%);
-  }
-}
-
 @keyframes workbench-flow-pulse {
   from {
     opacity: 0.72;

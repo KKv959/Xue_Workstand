@@ -76,10 +76,21 @@ export function parseModelJson(value: string, label: string): unknown {
 export function parseStyleEvidence(value: string, transcript: string, title: string): StyleEvidence {
   const parsed = styleEvidenceSchema.safeParse(parseModelJson(value, `样本「${title}」分析`));
   if (!parsed.success) throw new Error(`样本「${title}」分析缺少讲法概括，请重试。`);
-  if (styleEvidenceQuotes(parsed.data).some(quote => !transcript.includes(quote))) {
-    throw new Error(`样本「${title}」的风格引句无法在原文定位，请重新分析该样本。`);
+  const normalizedTranscript = normalizeCitationPunctuation1to1(transcript);
+  const resolvedQuotes: string[] = [];
+  for (const quote of styleEvidenceQuotes(parsed.data)) {
+    if (transcript.includes(quote)) {
+      resolvedQuotes.push(quote);
+      continue;
+    }
+    const normalizedQuote = normalizeCitationPunctuation1to1(quote.trim());
+    const idx = normalizedQuote ? normalizedTranscript.indexOf(normalizedQuote) : -1;
+    if (idx < 0) {
+      throw new Error(`样本「${title}」的风格引句无法在原文定位，请重新分析该样本。`);
+    }
+    resolvedQuotes.push(transcript.slice(idx, idx + normalizedQuote.length));
   }
-  return parsed.data;
+  return { summary: parsed.data.summary, quotes: [...new Set(resolvedQuotes)] };
 }
 
 export function styleEvidenceQuotes(analysis: StyleEvidence) {
@@ -138,6 +149,18 @@ export function validateStyleCardCitations(
   }
 }
 
+function normalizeCitationPunctuation1to1(value: string) {
+  return value
+    .replace(/,/g, "，")
+    .replace(/!/g, "！")
+    .replace(/\?/g, "？")
+    .replace(/:/g, "：")
+    .replace(/;/g, "；");
+}
+
 function normalizeCitationMarkdown(value: string) {
-  return value.replace(/[ \t]+\r?\n/g, "\n");
+  return normalizeCitationPunctuation1to1(value)
+    .replace(/\r\n/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .trim();
 }

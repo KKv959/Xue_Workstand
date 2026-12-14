@@ -113,7 +113,7 @@ export async function getDouyinHotlist(options: { force?: boolean; windowDays?: 
       name: account.name,
       uid: account.uid,
       sourceUrl: account.sourceUrl,
-      avatarUrl: account.avatarUrl,
+      avatarUrl: normalizeHotlistImageUrl(account.avatarUrl),
       createdAt: account.createdAt,
       updatedAt: account.updatedAt,
       lastCollectedAt: account.lastCollectedAt,
@@ -665,7 +665,7 @@ function buildRankItem(
       platform: account.platform,
       name: account.name,
       uid: account.uid,
-      avatarUrl: account.avatarUrl
+      avatarUrl: normalizeHotlistImageUrl(account.avatarUrl)
     },
     video: {
       ...listVideo,
@@ -832,11 +832,16 @@ function toHotlistVideo(video: Video): DouyinHotlistItem["video"] {
     platform: video.platform,
     title: video.title,
     url: video.url,
-    coverUrl: video.coverUrl,
+    coverUrl: normalizeHotlistImageUrl(video.coverUrl),
     publishedAt: video.publishedAt,
     stats: video.stats,
     hotScore: video.hotScore
   };
+}
+
+function normalizeHotlistImageUrl(url?: string) {
+  if (!url) return url;
+  return url.replace(/^http:\/\/(i\d+\.hdslb\.com\/)/i, "https://$1");
 }
 
 function isVideoInWindow(video: Video, window: HotlistWindow) {

@@ -1,14 +1,35 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { libraryRoot, normalizeStorageSegment } from "./core";
-import { readJsonFile, writeJsonFile } from "./fs";
+import { readJsonFile, storageFs as fs, writeJsonFile } from "./fs";
 import { withMutationLock } from "./mutation-lock";
 import { writerResearchCacheSchema } from "./schemas";
 
 export const WRITER_RESEARCH_CACHE_TTL_MS = 30 * 60 * 1000;
-const locks = new Map<string, Promise<unknown>>();
+const WRITER_RESEARCH_GC_INTERVAL_MS = 10 * 60 * 1000;
+const globalWriterResearch = globalThis as typeof globalThis & {
+  __styleWorkbenchWriterResearchLocks?: Map<string, Promise<unknown>>;
+  __styleWorkbenchWriterResearchLastGcAt?: number;
+};
+const locks = globalWriterResearch.__styleWorkbenchWriterResearchLocks ??= new Map<string, Promise<unknown>>();
 
 export class WriterResearchCacheError extends Error {}
+
+async function pruneExpiredWriterResearchCache(dir: string, currentMs: number) {
+  if (currentMs - (globalWriterResearch.__styleWorkbenchWriterResearchLastGcAt || 0) < WRITER_RESEARCH_GC_INTERVAL_MS) {
+    return;
+  }
+  globalWriterResearch.__styleWorkbenchWriterResearchLastGcAt = currentMs;
+  const files = await fs.readdir(dir).catch(() => [] as string[]);
+  for (const file of files) {
+    if (!file.endsWith(".json")) continue;
+    const target = path.join(dir, file);
+    const stat = await fs.stat(target).catch(() => null);
+    if (stat && currentMs - stat.mtimeMs > WRITER_RESEARCH_CACHE_TTL_MS * 2) {
+      await fs.rm(target, { force: true }).catch(() => undefined);
+    }
+  }
+}
 
 // 指纹由真实检索输入及配置构成，不包含风格卡或密钥。
 export async function cachedWriterResearch(
@@ -17,7 +38,8 @@ export async function cachedWriterResearch(
   options: { signal?: AbortSignal; onProgress?: (message: string) => void; onCacheHit?: () => void; now?: () => number } = {}
 ): Promise<string> {
   const cacheKey = createHash("sha256").update(fingerprint).digest("hex");
-  const target = path.join(libraryRoot(), ".cache", "writer-research", `${normalizeStorageSegment(cacheKey, "联网检索缓存键")}.json`);
+  const cacheDir = path.join(libraryRoot(), ".cache", "writer-research");
+  const target = path.join(cacheDir, `${normalizeStorageSegment(cacheKey, "联网检索缓存键")}.json`);
   const now = options.now ?? Date.now;
   options.signal?.throwIfAborted();
   if (locks.has(target)) options.onProgress?.("正在等待相同资料的联网检索结果");
@@ -46,6 +68,7 @@ export async function cachedWriterResearch(
       await writeJsonFile(target, record).catch((cause) => {
         throw new WriterResearchCacheError("联网检索缓存保存失败，请检查磁盘空间及 .cache/writer-research 的写入权限", { cause });
       });
+      void pruneExpiredWriterResearchCache(cacheDir, now()).catch(() => undefined);
     }
     return result.content;
   });

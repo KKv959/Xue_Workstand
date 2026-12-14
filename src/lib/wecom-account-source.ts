@@ -69,7 +69,9 @@ export async function resolveGrossMarginAccounts(
 
   const now = Date.now();
   if (options.cachedOnly) {
-    if (wecomState.lastRefreshError) return resolveRefreshFailure(new Error(wecomState.lastRefreshError), localAccounts, false);
+    if (wecomState.lastRefreshError && now - wecomState.lastRefreshFailedAt < DEFAULT_CACHE_TTL_MS) {
+      return resolveRefreshFailure(new Error(wecomState.lastRefreshError), localAccounts, false);
+    }
     return { ...(wecomState.cachedResult || { accounts: localAccounts, source: "local" as const }), refreshing: Boolean(wecomState.refreshPromise) };
   }
   if (!options.refresh && wecomState.lastRefreshError && now - wecomState.lastRefreshFailedAt < DEFAULT_CACHE_TTL_MS) {

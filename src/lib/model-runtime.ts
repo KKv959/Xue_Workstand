@@ -479,6 +479,57 @@ export async function probeChatModel(options: { signal?: AbortSignal; timeoutMs?
   };
 }
 
+export function createSseEventParser() {
+  let buffer = "";
+
+  function extractDataPayloads(rawEvent: string): string[] {
+    const dataLines: string[] = [];
+    for (const rawLine of rawEvent.split(/\r?\n/)) {
+      const line = rawLine.trimEnd();
+      if (!line || line.startsWith(":")) continue;
+      if (line.startsWith("data:")) {
+        dataLines.push(line.replace(/^data:\s?/, ""));
+      }
+    }
+    if (!dataLines.length) return [];
+    const combined = dataLines.join("\n").trim();
+    return combined ? [combined] : [];
+  }
+
+  return {
+    push(chunk: string): string[] {
+      if (!chunk) return [];
+      buffer += chunk;
+      const events = buffer.split(/\r?\n\r?\n/);
+      buffer = events.pop() || "";
+      const payloads: string[] = [];
+      for (const rawEvent of events) {
+        payloads.push(...extractDataPayloads(rawEvent));
+      }
+      return payloads;
+    },
+    flush(): string[] {
+      if (!buffer.trim()) {
+        buffer = "";
+        return [];
+      }
+      const trailing = buffer;
+      buffer = "";
+      return extractDataPayloads(trailing);
+    }
+  };
+}
+
+const negotiatedChatCompletionsEndpoints = new Set<string>();
+
+export function rememberChatCompletionsEndpoint(config: ChatRuntimeConfig) {
+  negotiatedChatCompletionsEndpoints.add(`${config.baseUrl}|${config.responsesUrl}|${config.model}`);
+}
+
+export function prefersNegotiatedChatCompletions(config: ChatRuntimeConfig) {
+  return config.wireApi === "auto" && negotiatedChatCompletionsEndpoints.has(`${config.baseUrl}|${config.responsesUrl}|${config.model}`);
+}
+
 export function shouldRetryResponsesAsChatCompletions(error: unknown) {
   if (!(error instanceof ModelHttpError)) return false;
   const detail = `${error.status} ${error.body}`.toLowerCase();
@@ -656,14 +707,15 @@ function describeChatHttpFailure(status: number, body: string, contentType?: str
 }
 
 async function probeConfiguredChatModel(config: ChatRuntimeConfig, signal: AbortSignal): Promise<ChatProbeResult> {
-  if (config.wireApi === "chat_completions") {
+  if (config.wireApi === "chat_completions" || prefersNegotiatedChatCompletions(config)) {
     return probeChatCompletions(config, signal);
   }
 
   try {
     return await probeResponses(config, signal);
   } catch (error) {
-    if (config.wireApi === "auto" || shouldRetryResponsesAsChatCompletions(error)) {
+    if (shouldRetryResponsesAsChatCompletions(error)) {
+      if (config.wireApi === "auto") rememberChatCompletionsEndpoint(config);
       return probeChatCompletions(config, signal);
     }
     throw error;

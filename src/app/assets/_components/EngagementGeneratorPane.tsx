@@ -48,8 +48,8 @@ export function EngagementGeneratorPane({
   onIncludeDanmakuChange,
   onSourceInputChange
 }: EngagementGeneratorPaneProps) {
-  const sliderCommentCount = Math.min(200, Math.max(5, Math.round(commentCount / 5) * 5));
-  const sliderProgress = ((sliderCommentCount - 5) / (200 - 5)) * 100;
+  const sliderCommentCount = Math.min(300, Math.max(5, Math.round(commentCount / 5) * 5));
+  const sliderProgress = ((sliderCommentCount - 5) / (300 - 5)) * 100;
 
   return (
     <section className="engagement-generator-pane">
@@ -130,7 +130,7 @@ export function EngagementGeneratorPane({
                   className="engagement-count-slider"
                   disabled={!includeComments}
                   id="engagement-comment-count-slider"
-                  max={200}
+                  max={300}
                   min={5}
                   step={5}
                   type="range"
@@ -138,7 +138,7 @@ export function EngagementGeneratorPane({
                   style={{ "--engagement-slider-progress": `${sliderProgress}%` } as CSSProperties}
                   onChange={(event) => onCommentCountChange(Number(event.currentTarget.value))}
                 />
-                <span aria-hidden="true">200</span>
+                <span aria-hidden="true">300</span>
                 <output aria-live="polite" htmlFor="engagement-comment-count-slider">{sliderCommentCount} 条</output>
               </div>
             </div>

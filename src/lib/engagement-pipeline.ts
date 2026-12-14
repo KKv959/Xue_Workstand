@@ -139,14 +139,17 @@ export async function runCommentPipeline(input: {
         signal.throwIfAborted();
         try {
           delete batch.error;
-          const reviewed = state.batches.flatMap((row) => row.review?.map((item) => item.text) || []);
+          const reviewed = state.batches.flatMap((row) => row.review?.filter((item) => item.keep).map((item) => item.text) || []);
           batch.reviewCandidates = input.select ? input.select(batch.candidates!, reviewed) : batch.reviewCandidates ?? [...batch.candidates!];
-          await input.save();
-          await input.onProgress?.(kept(), input.review ? `候选已保存，正在整组质检 ${batch.reviewCandidates.length} 条` : `正在保存 ${batch.reviewCandidates.length} 条生成评论`);
-          if (batch.reviewCandidates.length) batch.review = input.review
-            ? await input.review(batch.reviewCandidates, kept(), signal)
-            : batch.reviewCandidates.map((text) => ({ text, keep: true }));
-          else batch.review = [];
+          if (input.review) {
+            await input.save();
+            await input.onProgress?.(kept(), `候选已保存，正在整组质检 ${batch.reviewCandidates.length} 条`);
+            batch.review = batch.reviewCandidates.length
+              ? await input.review(batch.reviewCandidates, kept(), signal)
+              : [];
+          } else {
+            batch.review = batch.reviewCandidates.map((text) => ({ text, keep: true }));
+          }
           await input.save();
           await input.onProgress?.(kept(), input.review ? `已通过质检 ${kept().length}/${count} 条，成功阶段已保存` : `已保存 ${kept().length}/${count} 条生成评论`);
         } catch (error) {

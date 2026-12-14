@@ -125,6 +125,12 @@ const draftStyleReferenceSchema = z.discriminatedUnion("targetType", [
   })
 ]);
 
+const draftChatMessageSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  content: z.string(),
+  createdAt: z.string().optional()
+});
+
 const draftBaseSchema = versionedObject.extend({
   version: z.object({ batchId: z.string().min(1).max(100).optional() }).passthrough().optional(),
   id: z.string().min(1),
@@ -136,6 +142,7 @@ const draftBaseSchema = versionedObject.extend({
   styleRef: z.record(z.unknown()),
   styleRefs: z.array(draftStyleReferenceSchema).min(1).optional(),
   writerContext: writerContextSchema.optional(),
+  chatMessages: z.array(draftChatMessageSchema).max(60).optional(),
   createdAt: timestampSchema,
   updatedAt: timestampSchema
 });
@@ -524,14 +531,14 @@ export const danmakuBatchCheckpointSchema = z.object({
 export const commentPipelineCheckpointSchema = z.object({
   schemaVersion: z.literal(1), signature: z.string().min(1), referenceSignature: z.string().min(1),
   updatedAt: z.string().datetime(), research: engagementResearchCacheSchema.shape.research,
-  relevantIndexes: z.array(z.number().int().nonnegative()).max(200).optional(),
+  relevantIndexes: z.array(z.number().int().nonnegative()).max(300).optional(),
   rounds: z.array(z.object({ requestedCount: z.number().int().positive(), batchIds: z.array(z.number().int().nonnegative()) })),
   batches: z.array(z.object({
-    index: z.number().int().nonnegative(), requestedCount: z.number().int().positive().max(200),
-    candidates: strings.max(200).optional(), model: z.string(), attempts: z.number().int().nonnegative(),
-    reviewCandidates: strings.max(200).optional(),
+    index: z.number().int().nonnegative(), requestedCount: z.number().int().positive().max(300),
+    candidates: strings.max(300).optional(), model: z.string(), attempts: z.number().int().nonnegative(),
+    reviewCandidates: strings.max(300).optional(),
     error: z.string().optional(),
-    review: z.array(z.object({ text: z.string(), keep: z.boolean(), reason: z.string().optional() })).max(200).optional()
+    review: z.array(z.object({ text: z.string(), keep: z.boolean(), reason: z.string().optional() })).max(300).optional()
   })),
   roundLimit: z.number().int().positive().optional(),
   exhausted: z.boolean()

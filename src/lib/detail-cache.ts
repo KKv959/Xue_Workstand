@@ -20,19 +20,26 @@ export function cachedGetAccountDetail(input: {
   const cacheKey = accountDetailCacheKey(input.platform, input.accountId, input);
   if (input.force) invalidateAccountDetail(input.platform, input.accountId);
 
-  const cached = accountDetailCache.get(cacheKey);
-  if (cached && !input.force) return Promise.resolve(cached);
-
-  const pending = accountDetailRequests.get(cacheKey);
-  if (pending && !input.force) return pending;
+  if (!input.force) {
+    const cached = getCachedAccountDetail(input);
+    if (cached) return Promise.resolve(cached);
+    const pending = accountDetailRequests.get(cacheKey)
+      || (!input.includeStyle
+        ? accountDetailRequests.get(accountDetailCacheKey(input.platform, input.accountId, { ...input, includeStyle: true }))
+        : undefined);
+    if (pending) return pending;
+  }
 
   const request = getAccountDetail({
     platform: input.platform,
     accountId: input.accountId,
     includeStyle: input.includeStyle
-    })
+  })
     .then((detail) => {
-      if (accountDetailRequests.get(cacheKey) === request) remember(accountDetailCache, cacheKey, detail);
+      if (accountDetailRequests.get(cacheKey) === request) {
+        deleteMatching(accountDetailCache, accountDetailPrefix(input.platform, input.accountId));
+        remember(accountDetailCache, cacheKey, detail);
+      }
       return detail;
     })
     .finally(() => {
@@ -47,10 +54,18 @@ export function getCachedAccountDetail(input: {
   platform: Platform;
   accountId: string;
 } & DetailCacheOptions) {
-  return accountDetailCache.get(accountDetailCacheKey(input.platform, input.accountId, input)) || null;
+  const exactKey = accountDetailCacheKey(input.platform, input.accountId, input);
+  const exact = touchCache(accountDetailCache, exactKey);
+  if (exact) return exact;
+  if (!input.includeStyle) {
+    const styleKey = accountDetailCacheKey(input.platform, input.accountId, { ...input, includeStyle: true });
+    return touchCache(accountDetailCache, styleKey);
+  }
+  return null;
 }
 
 export function rememberAccountDetail(detail: AccountDetail, version: string) {
+  deleteMatching(accountDetailCache, accountDetailPrefix(detail.platform, detail.id));
   remember(accountDetailCache, accountDetailCacheKey(detail.platform, detail.id, { includeStyle: true, version }), detail);
 }
 
@@ -66,6 +81,14 @@ function accountDetailPrefix(platform: Platform, accountId: string) {
 
 function accountDetailCacheKey(platform: Platform, accountId: string, options: DetailCacheOptions) {
   return `${accountDetailPrefix(platform, accountId)}${options.includeStyle ? "style" : "base"}|${options.version || "current"}`;
+}
+
+function touchCache<T>(cache: Map<string, T>, key: string): T | null {
+  const value = cache.get(key);
+  if (value === undefined) return null;
+  cache.delete(key);
+  cache.set(key, value);
+  return value;
 }
 
 function remember<T>(cache: Map<string, T>, key: string, value: T) {

@@ -11,12 +11,26 @@ export function isActiveJob(job: Pick<JobRecord, "status" | "recoveryError">) {
 }
 
 export function applyJobListResponse(current: JobListItem[], response: JobListResponse) {
+  if (!response.reset && response.jobs.length === 0 && response.removedJobIds.length === 0) {
+    if (!response.recoveryErrors) return current;
+    let recoveryChanged = false;
+    const next = current.map((job) => {
+      const nextRecoveryError = isTerminalJob(job) ? undefined : response.recoveryErrors?.[job.id];
+      if (job.recoveryError === nextRecoveryError) return job;
+      recoveryChanged = true;
+      return { ...job, recoveryError: nextRecoveryError };
+    });
+    return recoveryChanged ? selectJobList(next) : current;
+  }
+
   const removed = new Set(response.removedJobIds);
   const merged = new Map((response.reset ? [] : current).filter((job) => !removed.has(job.id)).map((job) => [job.id, job]));
   for (const job of response.jobs) merged.set(job.id, job);
-  return selectJobList([...merged.values()].map(job => response.recoveryErrors ? {
-    ...job, recoveryError: isTerminalJob(job) ? undefined : response.recoveryErrors[job.id]
-  } : job));
+  return selectJobList([...merged.values()].map((job) => {
+    if (!response.recoveryErrors) return job;
+    const nextRecoveryError = isTerminalJob(job) ? undefined : response.recoveryErrors[job.id];
+    return job.recoveryError === nextRecoveryError ? job : { ...job, recoveryError: nextRecoveryError };
+  }));
 }
 
 export function selectJobList(jobs: JobListItem[]) {

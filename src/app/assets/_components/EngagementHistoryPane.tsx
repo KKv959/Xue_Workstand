@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { formatDate } from "@/components/Formatters";
+import { formatEngagementHistoryLabel, getEngagementHistoryTitleTooltip } from "@/lib/engagement-identity";
 import type { EngagementRecord, EngagementRecordSummary } from "@/lib/types";
 import { formatSourceType } from "./asset-view-utils";
 
@@ -22,7 +23,7 @@ type RecordContextMenu = {
   y: number;
 };
 
-export function EngagementHistoryPane({
+export const EngagementHistoryPane = memo(function EngagementHistoryPane({
   loading,
   openingRecordId,
   records,
@@ -121,29 +122,34 @@ export function EngagementHistoryPane({
           {loading ? (
             <HistoryLoadingRows />
           ) : records.length ? (
-            records.map((record) => (
-              <div className="engagement-history-row" key={record.id}>
-                <button
-                  aria-current={resultRecord?.id === record.id ? "true" : undefined}
-                  className={`list-button ${resultRecord?.id === record.id ? "active" : ""}`}
-                  disabled={Boolean(openingRecordId)}
-                  onClick={() => void onSelectRecord(record)}
-                  onContextMenu={(event) => {
-                    event.preventDefault();
-                    contextTriggerRef.current = event.currentTarget;
-                    setContextMenu({ record, x: event.clientX, y: event.clientY });
-                  }}
-                  ref={resultRecord?.id === record.id ? selectedRecordRef : undefined}
-                  type="button"
-                >
-                  <span>
-                    <span className="list-title">{record.title}</span>
-                    <span className="list-meta">{formatSourceType(record.sourceType)} · {formatDate(record.createdAt)}</span>
-                  </span>
-                  <span className="status-pill done">{openingRecordId === record.id ? "读取中" : `${record.commentCount}/${record.danmakuCount}`}</span>
-                </button>
-              </div>
-            ))
+            records.map((record) => {
+              const displayLabel = formatEngagementHistoryLabel(record);
+              const displayTooltip = getEngagementHistoryTitleTooltip(record);
+              return (
+                <div className="engagement-history-row" key={record.id}>
+                  <button
+                    aria-current={resultRecord?.id === record.id ? "true" : undefined}
+                    className={`list-button ${resultRecord?.id === record.id ? "active" : ""}`}
+                    disabled={Boolean(openingRecordId)}
+                    onClick={() => void onSelectRecord(record)}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      contextTriggerRef.current = event.currentTarget;
+                      setContextMenu({ record, x: event.clientX, y: event.clientY });
+                    }}
+                    ref={resultRecord?.id === record.id ? selectedRecordRef : undefined}
+                    title={displayTooltip}
+                    type="button"
+                  >
+                    <span>
+                      <span className="list-title">{displayLabel}</span>
+                      <span className="list-meta">{formatSourceType(record.sourceType)} · {formatDate(record.createdAt)}</span>
+                    </span>
+                    <span className="status-pill done">{openingRecordId === record.id ? "读取中" : `${record.commentCount}/${record.danmakuCount}`}</span>
+                  </button>
+                </div>
+              );
+            })
           ) : (
             <p className="subtle">生成后会在这里保留记录。</p>
           )}
@@ -184,7 +190,7 @@ export function EngagementHistoryPane({
 
       {deleteTarget ? (
         <ConfirmDialog
-          body={`删除后这条评论历史会从本地移除，无法恢复。确认删除“${deleteTarget.title}”吗？`}
+          body={`删除后这条评论历史会从本地移除，无法恢复。确认删除“${formatEngagementHistoryLabel(deleteTarget)}”吗？`}
           busy={deleteBusy}
           confirmLabel="删除"
           title="删除历史记录"
@@ -196,7 +202,7 @@ export function EngagementHistoryPane({
       ) : null}
     </>
   );
-}
+});
 
 function HistoryLoadingRows() {
   return (

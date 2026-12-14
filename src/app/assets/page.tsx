@@ -112,11 +112,11 @@ function AssetsPageContent() {
     if (source) setSourceInput(source);
     if (nextCommentCount !== null) {
       setIncludeComments(true);
-      setCommentCount(nextCommentCount);
+      setCommentCount(clampCount(nextCommentCount, 1, 300, 50));
     }
     if (nextDanmakuCount !== null) {
       setIncludeDanmaku(true);
-      setDanmakuCount(nextDanmakuCount);
+      setDanmakuCount(clampCount(nextDanmakuCount, 1, 300, 50));
     }
     if (nextCommentCount === null && nextDanmakuCount !== null) {
       setIncludeComments(false);
@@ -132,7 +132,7 @@ function AssetsPageContent() {
       : detail.sourceText);
     setTargetPlatform(restoredPlatform);
     setIncludeComments(detail.options.includeComments);
-    setCommentCount(clampCount(detail.options.commentCount, 1, 200, 50));
+    setCommentCount(clampCount(detail.options.commentCount, 1, 300, 50));
     setIncludeDanmaku(detail.options.includeDanmaku && restoredPlatform === "bilibili");
     setDanmakuCount(clampCount(detail.options.danmakuCount, 1, 300, 50));
     setResultRecord(detail);
@@ -225,7 +225,7 @@ function AssetsPageContent() {
     }
   }
 
-  async function handleDeleteRecord(record: EngagementRecordSummary) {
+  const handleDeleteRecord = useCallback(async (record: EngagementRecordSummary) => {
     try {
       await deleteEngagementRecords([record.id]);
       setRecords((current) => current.filter((item) => item.id !== record.id));
@@ -240,9 +240,9 @@ function AssetsPageContent() {
       notify({ tone: "error", message });
       throw error;
     }
-  }
+  }, [notify, replaceSelectedRecordInUrl, resultRecord?.id, setResultRecord]);
 
-  async function handleExportRecord(record: EngagementRecordSummary | EngagementRecord) {
+  const handleExportRecord = useCallback(async (record: EngagementRecordSummary | EngagementRecord) => {
     setBusy("export-word");
     setNotice("");
     try {
@@ -253,20 +253,24 @@ function AssetsPageContent() {
     } finally {
       setBusy("");
     }
-  }
+  }, []);
 
-  async function handleSelectRecord(record: EngagementRecordSummary) {
+  const handleSelectRecord = useCallback(async (record: EngagementRecordSummary) => {
     if (openingRecordId) return;
     const opened = await openRecord(record.id);
     if (!opened) return;
     loadedRecordParamRef.current = record.id;
     replaceSelectedRecordInUrl(record.id);
-  }
+  }, [openRecord, openingRecordId, replaceSelectedRecordInUrl]);
 
-  async function copyText(text: string, message: string) {
+  const handleExportRecordClick = useCallback((record: EngagementRecord | EngagementRecordSummary) => {
+    void handleExportRecord(record);
+  }, [handleExportRecord]);
+
+  const copyText = useCallback(async (text: string, message: string) => {
     await navigator.clipboard.writeText(text);
     setNotice(message);
-  }
+  }, []);
 
   return (
     <div className="page assets-page">
@@ -322,7 +326,7 @@ function AssetsPageContent() {
               previewComments={previewComments}
               resultRecord={resultRecord}
               onCopyText={copyText}
-              onExportWord={(record) => void handleExportRecord(record)}
+              onExportWord={handleExportRecordClick}
               onPublishAssetText={handlePublishAssetText}
             />
           </div>
@@ -333,7 +337,7 @@ function AssetsPageContent() {
           records={records}
           resultRecord={resultRecord}
           onDeleteRecord={handleDeleteRecord}
-          onExportRecord={(record) => void handleExportRecord(record)}
+          onExportRecord={handleExportRecordClick}
           onSelectRecord={handleSelectRecord}
         />
       </section>

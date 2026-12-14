@@ -1,6 +1,7 @@
 import { execFile } from "child_process";
 import { randomBytes } from "crypto";
 import { promisify } from "util";
+import { mapWithConcurrency } from "./concurrency";
 import { extractFeishuSupportDocumentRefs, fetchFeishuSupportDocuments, hasFeishuDocLink } from "./feishu";
 import { runOpenCli } from "./opencli-runtime";
 import { extractLinksFromInput } from "./platform-links";
@@ -52,6 +53,11 @@ export function hasPlainSupportText(input: string) {
   return withoutRefs.length >= 80;
 }
 
+const globalSupportDocInFlight = globalThis as typeof globalThis & {
+  __styleWorkbenchSupportDocInFlight?: Map<string, Promise<FetchedSupportDocument>>;
+};
+const supportDocInFlight = globalSupportDocInFlight.__styleWorkbenchSupportDocInFlight ??= new Map();
+
 export async function fetchSupportDocuments(
   input: string,
   options: FetchSupportDocumentOptions = {}
@@ -62,14 +68,31 @@ export async function fetchSupportDocuments(
   if (references.length > MAX_SUPPORT_DOCUMENTS) {
     throw Object.assign(new Error(`一次最多读取 ${MAX_SUPPORT_DOCUMENTS} 份支持文档，当前有 ${references.length} 份，请减少链接后重试。`), { statusCode: 400 });
   }
-  const documents: FetchedSupportDocument[] = [];
+  return mapWithConcurrency(
+    references,
+    3,
+    (url) => fetchSupportDocumentSingleflight(url, options),
+    { signal: options.signal, stopOnError: true }
+  );
+}
 
-  for (const url of references) {
-    throwIfAborted(options.signal);
-    documents.push(await fetchSupportDocument(url, options));
+function fetchSupportDocumentSingleflight(url: string, options: FetchSupportDocumentOptions): Promise<FetchedSupportDocument> {
+  const existing = supportDocInFlight.get(url);
+  if (existing) {
+    if (!options.signal) return existing;
+    return new Promise<FetchedSupportDocument>((resolve, reject) => {
+      const onAbort = () => reject(options.signal?.reason ?? new Error("支持文档读取已取消"));
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      if (options.signal?.aborted) onAbort();
+      existing.then(resolve, reject).finally(() => options.signal?.removeEventListener("abort", onAbort));
+    });
   }
 
-  return documents;
+  const request = fetchSupportDocument(url, options).finally(() => {
+    if (supportDocInFlight.get(url) === request) supportDocInFlight.delete(url);
+  });
+  supportDocInFlight.set(url, request);
+  return request;
 }
 
 export function supportDocumentProviderLabel(provider: SupportDocumentProvider) {

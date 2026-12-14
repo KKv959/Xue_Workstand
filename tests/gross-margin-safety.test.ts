@@ -224,6 +224,7 @@ test("监控故障保留数值、部分成功合并；迟到刷新不能覆盖�
     metrics: [], maxDifferencePercent: 0, highRisk: false, status: "completed", warnings: [], createdAt: timestamp, updatedAt: timestamp } as GrossMarginMonitorRecord;
   let fetchStats: () => Promise<unknown> = async () => { throw new Error("抓取失败"); };
   const refresh = load<typeof import("../src/lib/gross-margin-refresh")>("src/lib/gross-margin-refresh.ts", {
+    "./douyin-access-errors": { getDouyinAccessError: () => null },
     "./opencli-douyin-detail": {}, "./concurrency": {}, "./opencli": { getBilibiliVideoStatsByUrl: () => fetchStats() },
     "./platform-links": { getVideoComparableKey: () => "test" }, "./utils": { shortHash: () => "test" },
     "./storage": { resolveGrossMarginMonitorRecord: async () => current,
