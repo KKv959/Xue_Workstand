@@ -2,6 +2,7 @@ import { z } from "zod";
 import { apiJson, formatApiError, parseJsonBody } from "@/lib/api-route";
 import { parseGrossMarginBulkMonitorTemplate } from "@/lib/gross-margin-monitor-template";
 import { getGrossMarginProjectSource } from "@/lib/storage/gross-margin-projects";
+import { syncGrossMarginMaintenanceStandardSource } from "@/lib/storage/gross-margin-standards";
 import { findGrossMarginProjectOrders } from "@/lib/gross-margin-projects";
 import {
   refreshGrossMarginMonitorRecord,
@@ -67,6 +68,9 @@ const mutationSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("resolveVideoAccount"),
     videoUrl: z.string().trim().url("请粘贴完整的视频链接")
+  }),
+  z.object({
+    action: z.literal("refreshMaintenanceStandards")
   }),
   z.object({
     action: z.literal("saveMonitorRecord"),
@@ -139,6 +143,10 @@ export async function POST(request: Request) {
     const input = await parseJsonBody(request, mutationSchema);
     if (input.action === "resolveVideoAccount") {
       return resolveGrossMarginVideoAccount(input.videoUrl, { signal: request.signal });
+    }
+    if (input.action === "refreshMaintenanceStandards") {
+      const source = await syncGrossMarginMaintenanceStandardSource({ signal: request.signal });
+      return { source, library: await getGrossMarginLibrary({ cachedAccountsOnly: true }) };
     }
     if (input.action === "saveMonitorRecord") {
       const record = await saveMonitorRecordFromInput(input);
@@ -357,7 +365,7 @@ function parseMaintenanceTemplate(template: string) {
 
   return {
     accountName: extractLineValue(lines, ["账号", "账号名", "账号名称", "账号昵称", "达人", "达人名称", "博主"]),
-    platform: (normalized.includes("【抖音】") ? "douyin" : normalized.includes("【B站】") ? "bilibili" : undefined) as
+    platform: (/【抖音(?:[-—－][^】]+)?】/.test(normalized) ? "douyin" : normalized.includes("【B站】") ? "bilibili" : undefined) as
       | MonitorPlatform
       | undefined,
     stats

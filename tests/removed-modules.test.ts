@@ -5,7 +5,8 @@ import path from "node:path";
 import test from "node:test";
 import { legacyProject } from "./helpers/legacy-project";
 import { prepareWriteCopyContext } from "../src/lib/ai";
-import { getJob, listJobs } from "../src/lib/jobs";
+import { getJob, listJobs, retryJob } from "../src/lib/jobs";
+import { getJobResultHref } from "../src/lib/job-links";
 import { startJobSchema } from "../src/lib/job-validation";
 import { writeCopyInputSchema } from "../src/lib/write-validation";
 import { readAiSettings, saveAiSettings } from "../src/lib/storage/ai-settings";
@@ -46,7 +47,7 @@ test("移除功能拒绝新请求，旧项目、稿件、封面和模型设置�
       assert.equal(response.status, 400);
       assert.match(((await response.json()) as { error: string }).error, /项目写作已移除/);
     }
-    for (const kind of ["project-style", "image-cover"]) {
+    for (const kind of ["project-style", "image-cover", "hotspot-refresh"]) {
       assert.equal(startJobSchema.safeParse({ kind, input: { draftId: draft.id } }).success, false);
       const response = await jobsRoute(new Request("http://localhost/api/jobs", { method: "POST", body: JSON.stringify({ kind, input: {} }) }));
       assert.equal(response.status, 400);
@@ -64,7 +65,8 @@ test("移除功能拒绝新请求，旧项目、稿件、封面和模型设置�
     assert.equal(await readFile(path.join(root, "projects", project.slug, "project.json"), "utf8"), originalProject);
 
     const settings = { schemaVersion: 1, revision: 7, updatedAt: null, overrides: {
-      project_sample: { model: "old", effort: "medium" }, project_style: { model: "old", effort: "high" }, image_cover: { model: "old-image", effort: "none" }
+      project_sample: { model: "old", effort: "medium" }, project_style: { model: "old", effort: "high" }, image_cover: { model: "old-image", effort: "none" },
+      trendradar: { model: "old", effort: "high" }
     } };
     const settingsFile = path.join(root, "settings", "ai-models.json");
     await writeJsonFile(settingsFile, settings);
@@ -82,16 +84,18 @@ test("移除功能拒绝新请求，旧项目、稿件、封面和模型设置�
     assert.equal(updatedSettings.revision, settings.revision + 1);
     assert.deepEqual((await readAiSettings()).overrides, updatedSettings.overrides);
 
-    for (const kind of ["project-style", "image-cover"] as const) {
+    for (const kind of ["project-style", "image-cover", "hotspot-refresh"] as const) {
       await writeJsonFile(path.join(root, "jobs", `${kind}.json`), { schemaVersion: 1, id: kind, kind,
         status: "queued", title: "旧任务", message: "排队中", progress: 0, createdAt: draft.createdAt, updatedAt: draft.createdAt });
     }
+    assert.equal(getJobResultHref({ kind: "hotspot-refresh", resultRef: { href: "/hotspots?view=topics", label: "查看报告" } }), undefined);
     await listJobs();
-    for (const kind of ["project-style", "image-cover"] as const) {
+    for (const kind of ["project-style", "image-cover", "hotspot-refresh"] as const) {
       const job = await getJob(kind);
       assert.equal(job.status, "interrupted");
       assert.match(job.message, /功能已移除/);
       assert.equal(job.recoveryError, undefined);
+      await assert.rejects(retryJob(kind), /功能已移除/);
     }
   } finally {
     for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];

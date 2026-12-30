@@ -1,8 +1,10 @@
 import { getMustFireRows, matchMustFire } from "../gross-margin-must-fire";
+import { syncGrossMarginPriceText } from "../gross-margin-calculator";
 import { getGrossMarginMonitorProjectName } from "../gross-margin-projects";
 import { normalizeGrossMarginAccountName } from "../gross-margin-account-names";
 import { mapWithConcurrency } from "../concurrency";
 import { getGrossMarginProjectSource } from "./gross-margin-projects";
+import { getGrossMarginMaintenanceStandardSource } from "./gross-margin-standards";
 import { withMutationLock } from "./mutation-lock";
 import path from "path";
 import {
@@ -157,7 +159,7 @@ async function writeJson(target: string, value: unknown) {
 
 export async function getGrossMarginLibrary(options: { refreshAccounts?: boolean; cachedAccountsOnly?: boolean } = {}): Promise<GrossMarginLibrary> {
   await ensureGrossMarginDirs();
-  const [tables, templates, rawRecords, mustFireRows, projectSource, localAccounts, persistedAccountSource] = await Promise.all([
+  const [tables, templates, rawRecords, mustFireRows, projectSource, maintenanceStandardSource, localAccounts, persistedAccountSource] = await Promise.all([
     Promise.all(
       grossMarginTablePlatforms.map(async (platform) => {
         const table = await readJson<GrossMarginPriceTable>(grossMarginPriceTablePath(platform));
@@ -168,6 +170,12 @@ export async function getGrossMarginLibrary(options: { refreshAccounts?: boolean
     getGrossMarginMonitorRecords(),
     getMustFireRows(),
     getGrossMarginProjectSource(),
+    getGrossMarginMaintenanceStandardSource().catch((error) => ({
+      standards: [],
+      fetchedAt: undefined,
+      stale: true,
+      warning: error instanceof Error ? error.message : "读取维护标准缓存失败"
+    })),
     readJson<GrossMarginAccountPrice[]>(grossMarginAccountsPath()),
     readJson<import("../wecom-account-source").AccountSourceResult>(grossMarginWecomAccountsCachePath())
   ]);
@@ -217,6 +225,10 @@ export async function getGrossMarginLibrary(options: { refreshAccounts?: boolean
     accountSourceRefreshing: accountSource.refreshing,
     accountSourceFallback: accountSource.fallback,
     accountSourceFallbackReason: accountSource.fallbackReason,
+    maintenanceStandards: maintenanceStandardSource.standards,
+    maintenanceStandardsFetchedAt: maintenanceStandardSource.fetchedAt,
+    maintenanceStandardsStale: maintenanceStandardSource.stale,
+    maintenanceStandardsWarning: maintenanceStandardSource.warning,
     monitorRecords,
     monitorProjects: buildGrossMarginMonitorProjects(monitorRecords)
   };
@@ -390,14 +402,18 @@ export async function saveGrossMarginPriceTable(input: {
       const service = normalizeGrossMarginService(incoming.service);
       const id = normalizeStorageSegment(incoming.id, "单价项 ID");
       const currentItem = byId.get(id);
+      const unitPrice = normalizeGrossMarginUnitPrice(incoming.unitPrice);
+      const quantityUnit = normalizeGrossMarginQuantityUnit(incoming.quantityUnit);
+      const rawName = incoming.name.trim() || formatGrossMarginServiceName(service);
+      const rawNote = incoming.note?.trim() || "";
       byId.set(id, {
         id,
         service,
-        name: incoming.name.trim() || formatGrossMarginServiceName(service),
-        unitPrice: normalizeGrossMarginUnitPrice(incoming.unitPrice),
-        quantityUnit: normalizeGrossMarginQuantityUnit(incoming.quantityUnit),
+        name: syncGrossMarginPriceText(rawName, unitPrice, quantityUnit),
+        unitPrice,
+        quantityUnit,
         minimumQuantity: normalizeIncomingGrossMarginMinimumQuantity(incoming, currentItem),
-        note: incoming.note?.trim() || undefined,
+        note: rawNote ? syncGrossMarginPriceText(rawNote, unitPrice, quantityUnit) : undefined,
         active: incoming.active ?? currentItem?.active ?? true,
         updatedAt: now
       });
@@ -448,14 +464,17 @@ function normalizeGrossMarginPriceTable(
     if (isRetiredGrossMarginOption(platform, id)) continue;
     const defaultItem = byId.get(id);
     const legacyName = normalizeLegacyGrossMarginOptionName(platform, id, item.name);
+    const unitPrice = normalizeGrossMarginUnitPrice(item.unitPrice);
+    const quantityUnit = normalizeGrossMarginQuantityUnit(item.quantityUnit);
+    const legacyNote = normalizeLegacyGrossMarginOptionNote(platform, id, item.note);
     byId.set(id, {
       id,
       service,
-      name: legacyName || formatGrossMarginServiceName(service),
-      unitPrice: normalizeGrossMarginUnitPrice(item.unitPrice),
-      quantityUnit: normalizeGrossMarginQuantityUnit(item.quantityUnit),
+      name: syncGrossMarginPriceText(legacyName || formatGrossMarginServiceName(service), unitPrice, quantityUnit),
+      unitPrice,
+      quantityUnit,
       minimumQuantity: item.minimumQuantity === null ? null : normalizeGrossMarginMinimumQuantity(item.minimumQuantity) ?? defaultItem?.minimumQuantity,
-      note: normalizeLegacyGrossMarginOptionNote(platform, id, item.note) || undefined,
+      note: legacyNote ? syncGrossMarginPriceText(legacyNote, unitPrice, quantityUnit) : undefined,
       active: item.active ?? defaultItem?.active ?? true,
       updatedAt: item.updatedAt || now
     });

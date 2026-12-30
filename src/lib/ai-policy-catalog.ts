@@ -1,9 +1,8 @@
 export const AI_EFFORTS = ["none", "low", "medium", "high", "xhigh"] as const;
 export type AiEffort = typeof AI_EFFORTS[number];
-export const AI_GROUPS = ["全部链路", "热点分析", "风格学习", "对话写作", "评论与弹幕", "发布工具", "图片与素材"] as const;
+export const AI_GROUPS = ["全部链路", "风格学习", "对话写作", "评论与弹幕", "发布工具", "图片与素材"] as const;
 export type AiPolicyValue = { model: string; effort: AiEffort | "default"; source?: "relay" };
 export const AI_POLICIES = [
-  { id: "trendradar", group: "热点分析", title: "TrendRadar 报告", description: "热点兴趣筛选、趋势分析与报告翻译共用此配置。", model: "gpt-5.6-sol", effort: "default" },
   { id: "account_sample", group: "风格学习", title: "账号逐篇样本分析", description: "逐篇提炼原稿的讲法，供风格卡汇总使用。", model: "", effort: "medium" },
   { id: "account_style", group: "风格学习", title: "账号风格卡", description: "通读完整原稿，学习创作思路、话术表达与吸引观众的方法。", model: "", effort: "medium" },
   { id: "writer_generate", group: "对话写作", title: "正文生成", description: "主题写作、改写和多风格独立生成。", model: "", effort: "medium" },
@@ -22,7 +21,7 @@ export const AI_POLICIES = [
   { id: "image_generate", group: "图片与素材", title: "图片生成", description: "默认沿用工作台选中的图片配置；填写模型名可覆盖。", model: "", effort: "none", kind: "image" },
 ] as const;
 export type AiPolicyId = typeof AI_POLICIES[number]["id"];
-export const RETIRED_AI_POLICY_IDS = ["comment_replan", "comment_review", "project_sample", "project_style", "image_cover"] as const;
+export const RETIRED_AI_POLICY_IDS = ["comment_replan", "comment_review", "project_sample", "project_style", "image_cover", "trendradar"] as const;
 export type AiPolicyOverrides = Partial<Record<AiPolicyId | typeof RETIRED_AI_POLICY_IDS[number], AiPolicyValue>>;
 export type AiSettings = { schemaVersion: 1; revision: number; updatedAt: string | null; overrides: AiPolicyOverrides };
 export type AiSettingsView = AiSettings & {

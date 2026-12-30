@@ -11,8 +11,12 @@ import {
   makeEmptyQuantityInputs,
   makePriceInputs,
   roundUpToStep,
+  syncGrossMarginPriceText,
   toAbsoluteMetricValue
 } from "@/lib/gross-margin-calculator";
+import {
+  formatGrossMarginOrderTypeLabel
+} from "@/lib/gross-margin-standards";
 import {
   getDefaultGrossMarginReviewTemplate,
   type GrossMarginReviewTemplateValues
@@ -22,6 +26,7 @@ import type {
   GrossMarginCalculationLine,
   GrossMarginCalculationResult,
   GrossMarginLibrary,
+  GrossMarginMaintenanceOrderType,
   GrossMarginPriceOption,
   GrossMarginPriceTable,
   GrossMarginReviewTemplate,
@@ -169,6 +174,7 @@ export function buildGrossMarginTemplateValues({
   accountName,
   calculation,
   currentPlayCount,
+  orderType = "platform",
   platform,
   projectName = "",
   splitDeliveryEnabled,
@@ -179,6 +185,7 @@ export function buildGrossMarginTemplateValues({
   accountName: string;
   calculation: GrossMarginCalculationResult;
   currentPlayCount?: number | null;
+  orderType?: GrossMarginMaintenanceOrderType;
   platform: PlatformKey;
   projectName?: string;
   splitDeliveryEnabled: boolean;
@@ -201,6 +208,7 @@ export function buildGrossMarginTemplateValues({
   const blueLinkLine = lines.get("blueLink");
 
   return {
+    orderType: formatGrossMarginOrderTypeLabel(platform, orderType),
     projectName: projectName.trim(),
     accountName: displayName,
     douyinId: account?.douyinId || "",
@@ -263,13 +271,10 @@ export function formatTypeOptionName(name: string) {
   return name.replace(/（[^）]*）/g, "").replace(/\([^)]*\)/g, "").replace(/\s+/g, " ").trim();
 }
 
-export function formatMaintenanceOptionName(platform: PlatformKey, option: GrossMarginPriceOption, draftPrice?: string) {
+export function formatMaintenanceOptionName(_platform: PlatformKey, option: GrossMarginPriceOption, draftPrice?: string) {
   const name = formatTypeOptionName(option.name);
-  if (platform === "bilibili" && option.service === "play" && /^\d+(?:\.\d+)?\s*元?\s*[/／]\s*(?:万|千|个|元)$/.test(name)) {
-    const unitPrice = parseGrossMarginAmount(draftPrice ?? option.unitPrice) ?? 0;
-    return `${unitPrice}元/${option.quantityUnit}`;
-  }
-  return name;
+  const unitPrice = parseGrossMarginAmount(draftPrice ?? option.unitPrice) ?? 0;
+  return syncGrossMarginPriceText(name, unitPrice, option.quantityUnit);
 }
 
 export function formatMoney(value: number) {
@@ -340,7 +345,9 @@ export function formatImportedQuantity(rawValue: string, quantityUnit: string) {
 }
 
 function formatReviewLabelSuffix(line?: GrossMarginCalculationLine) {
-  const name = formatTypeOptionName(line?.optionName || "");
+  const rawName = formatTypeOptionName(line?.optionName || "");
+  if (!rawName) return "";
+  const name = line ? syncGrossMarginPriceText(rawName, line.unitPrice, line.quantityUnit) : rawName;
   return name ? `（${name}）` : "";
 }
 

@@ -8,6 +8,7 @@ import {
   bulkSaveGrossMarginMonitorRecords,
   getCachedGrossMarginLibrary,
   getGrossMarginLibrary,
+  refreshGrossMarginMaintenanceStandards,
   resolveGrossMarginVideoAccount,
   saveGrossMarginMonitorRecord,
   saveGrossMarginPriceTable,
@@ -23,13 +24,22 @@ import {
   makeEmptyQuantityInputs,
   makePriceInputs,
   parseGrossMarginAmount,
+  syncGrossMarginPriceText,
   toAbsoluteMetricValue,
   toAmount
 } from "@/lib/gross-margin-calculator";
+import {
+  buildOneClickMaintenanceState,
+  clampMaintenanceAdjustment,
+  findGrossMarginMaintenanceStandards,
+  formatGrossMarginOrderTypeLabel,
+  formatMaintenanceAdjustment
+} from "@/lib/gross-margin-standards";
 import { renderGrossMarginReviewTemplate } from "@/lib/gross-margin-template";
 import { detectVideoPlatform, normalizeVideoUrlInput } from "@/lib/platform-links";
 import type {
   GrossMarginLibrary,
+  GrossMarginMaintenanceOrderType,
   GrossMarginPriceTableSaveItem,
   GrossMarginServiceKind
 } from "@/lib/types";
@@ -49,7 +59,7 @@ import {
 } from "../_lib/gross-margin-workbench-model";
 import { useGrossMarginAccountRefresh } from "./useGrossMarginAccountRefresh";
 
-type BusyState = "" | "refresh" | "prices" | "price-editor" | "export" | "template" | "bulk-monitor";
+type BusyState = "" | "refresh" | "prices" | "price-editor" | "export" | "template" | "bulk-monitor" | "standards";
 type VideoAccountLookupState = {
   status: "idle" | "loading" | "matched" | "unmatched" | "error";
   message: string;
@@ -103,6 +113,11 @@ export function useGrossMarginWorkbench(initialLibrary?: GrossMarginLibrary | nu
   const videoAccountLookupRequestRef = useRef(0);
   const [projectName, setProjectName] = useState("");
   const pastedUrlRef = useRef("");
+  const [maintenanceOrderType, setMaintenanceOrderType] = useState<GrossMarginMaintenanceOrderType>("platform");
+  const [maintenanceAdjustment, setMaintenanceAdjustment] = useState(0);
+  const [maintenanceStandardApplied, setMaintenanceStandardApplied] = useState(false);
+  const [standardsSyncing, setStandardsSyncing] = useState(false);
+  const standardsAutoSyncedRef = useRef(false);
 
   const tables = useMemo(() => library?.tables || [], [library]);
   const table = useMemo(
@@ -117,6 +132,21 @@ export function useGrossMarginWorkbench(initialLibrary?: GrossMarginLibrary | nu
   const matchedAccount = useMemo(
     () => findGrossMarginAccount(platformAccounts, accountName),
     [accountName, platformAccounts]
+  );
+  const matchedMaintenanceStandards = useMemo(
+    () => findGrossMarginMaintenanceStandards(
+      library?.maintenanceStandards || [],
+      platform,
+      matchedAccount?.name || accountName
+    ),
+    [accountName, library?.maintenanceStandards, matchedAccount?.name, platform]
+  );
+  const activeMaintenanceStandard = useMemo(
+    () =>
+      matchedMaintenanceStandards.find((item) => item.orderType === maintenanceOrderType) ||
+      matchedMaintenanceStandards[0] ||
+      null,
+    [maintenanceOrderType, matchedMaintenanceStandards]
   );
   const activeServiceConfigs = useMemo(
     () => GROSS_MARGIN_SERVICE_CONFIGS.filter((config) =>
@@ -150,13 +180,14 @@ export function useGrossMarginWorkbench(initialLibrary?: GrossMarginLibrary | nu
       accountName,
       calculation,
       currentPlayCount,
+      orderType: activeMaintenanceStandard?.orderType || maintenanceOrderType,
       platform,
       projectName,
       splitDeliveryEnabled,
       videoTitle,
       videoUrl
     }),
-    [accountName, calculation, currentPlayCount, matchedAccount, platform, projectName, splitDeliveryEnabled, videoTitle, videoUrl]
+    [accountName, activeMaintenanceStandard?.orderType, calculation, currentPlayCount, maintenanceOrderType, matchedAccount, platform, projectName, splitDeliveryEnabled, videoTitle, videoUrl]
   );
   const renderedReviewTemplate = useMemo(() => {
     try {
@@ -197,6 +228,26 @@ export function useGrossMarginWorkbench(initialLibrary?: GrossMarginLibrary | nu
   }, [notify]);
 
   useEffect(() => {
+    if (!libraryLoaded || !library?.maintenanceStandardsStale || standardsAutoSyncedRef.current) return;
+    standardsAutoSyncedRef.current = true;
+    let ignore = false;
+    setStandardsSyncing(true);
+    refreshGrossMarginMaintenanceStandards()
+      .then((result) => {
+        if (!ignore) setLibrary(result.library);
+      })
+      .catch(() => {
+        // 静默回退缓存；手动点击同步按钮时再显式提示错误。
+      })
+      .finally(() => {
+        if (!ignore) setStandardsSyncing(false);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [library?.maintenanceStandardsStale, libraryLoaded]);
+
+  useEffect(() => {
     const nextUrl = normalizeVideoUrlInput(videoUrl);
     setResolvedVideo(null);
     if (!libraryLoaded || !nextUrl || !detectVideoPlatform(nextUrl)) {
@@ -224,6 +275,8 @@ export function useGrossMarginWorkbench(initialLibrary?: GrossMarginLibrary | nu
           const resolvedName = getGrossMarginAccountDisplayName(resolvedAccount?.name || result.accountName);
           accountNameRef.current = resolvedName;
           setAccountName(resolvedName);
+          setMaintenanceAdjustment(0);
+          setMaintenanceStandardApplied(false);
           if (resolvedAccount) {
             const price = getGrossMarginAccountPrice(resolvedAccount, "custom");
             setAccountPriceKind(price.kind);
@@ -263,6 +316,9 @@ export function useGrossMarginWorkbench(initialLibrary?: GrossMarginLibrary | nu
   function handlePlatformChange(nextPlatform: PlatformKey) {
     clearPrices();
     setProjectName("");
+    setMaintenanceOrderType("platform");
+    setMaintenanceAdjustment(0);
+    setMaintenanceStandardApplied(false);
     setPlatform(nextPlatform);
     const nextTable = tables.find((item) => item.platform === nextPlatform) || null;
     if (!nextTable) return;
@@ -282,6 +338,8 @@ export function useGrossMarginWorkbench(initialLibrary?: GrossMarginLibrary | nu
     clearPrices();
     accountNameRef.current = value;
     setAccountName(value);
+    setMaintenanceAdjustment(0);
+    setMaintenanceStandardApplied(false);
     setVideoAccountLookup({ status: "idle", message: "" });
     const nextAccount = findGrossMarginAccount(platformAccounts, value);
     if (nextAccount) applyAccountPrice(nextAccount, "custom");
@@ -333,6 +391,90 @@ export function useGrossMarginWorkbench(initialLibrary?: GrossMarginLibrary | nu
     setDiscountPrice("");
   }
 
+  function handleApplyOneClickMaintenance(
+    nextOrderType?: GrossMarginMaintenanceOrderType,
+    nextAdjustment?: number,
+    options: { silent?: boolean } = {}
+  ) {
+    if (!table) return;
+    const targetStandard =
+      (nextOrderType ? matchedMaintenanceStandards.find((item) => item.orderType === nextOrderType) : null) ||
+      activeMaintenanceStandard;
+    if (!targetStandard) {
+      if (!options.silent) {
+        notify({
+          tone: "warning",
+          message: accountName.trim()
+            ? `维护标准表里暂未找到「${accountName.trim()}」的${formatPlatform(platform)}标准`
+            : "请先选择账号或粘贴视频链接，再使用一键维护"
+        });
+      }
+      return;
+    }
+    const adjustment = clampMaintenanceAdjustment(nextAdjustment ?? maintenanceAdjustment);
+    const applied = buildOneClickMaintenanceState({
+      standard: targetStandard,
+      table,
+      adjustmentPercent: adjustment,
+      currentSelectedOptions: selectedOptions
+    });
+    if (maintenanceOrderType !== targetStandard.orderType) {
+      setMaintenanceOrderType(targetStandard.orderType);
+    }
+    if (maintenanceAdjustment !== adjustment) {
+      setMaintenanceAdjustment(adjustment);
+    }
+    setSelectedOptions((current) => (areRecordsEqual(current, applied.selectedOptions) ? current : applied.selectedOptions));
+    setQuantityInputs((current) => (areRecordsEqual(current, applied.quantityInputs) ? current : applied.quantityInputs));
+    if (!maintenanceStandardApplied) {
+      setMaintenanceStandardApplied(true);
+    }
+    if (!options.silent) {
+      const orderLabel = formatGrossMarginOrderTypeLabel(targetStandard.platform, targetStandard.orderType);
+      notify({
+        tone: "success",
+        message: `已按「${targetStandard.accountName} · ${orderLabel}」填入（${formatMaintenanceAdjustment(adjustment)}）`
+      });
+    }
+  }
+
+  function handleMaintenanceOrderTypeChange(nextOrderType: GrossMarginMaintenanceOrderType) {
+    setMaintenanceOrderType(nextOrderType);
+    if (maintenanceStandardApplied) {
+      handleApplyOneClickMaintenance(nextOrderType, maintenanceAdjustment, { silent: true });
+    }
+  }
+
+  function handleMaintenanceAdjustmentChange(nextPercent: number) {
+    const clamped = clampMaintenanceAdjustment(nextPercent);
+    setMaintenanceAdjustment(clamped);
+    if (activeMaintenanceStandard && table) {
+      handleApplyOneClickMaintenance(activeMaintenanceStandard.orderType, clamped, { silent: true });
+    }
+  }
+
+  async function handleRefreshMaintenanceStandards() {
+    if (busy || standardsSyncing) return;
+    setBusy("standards");
+    setStandardsSyncing(true);
+    try {
+      const result = await refreshGrossMarginMaintenanceStandards();
+      setLibrary(result.library);
+      notify({
+        tone: "success",
+        message: `已同步企业微信维护标准表（${result.source.standards.length} 条）`
+      });
+    } catch (error) {
+      notify({
+        tone: "error",
+        message: error instanceof Error ? error.message : "同步维护标准表失败"
+      });
+    } finally {
+      setStandardsSyncing(false);
+      setBusy("");
+    }
+  }
+
   async function handleRefresh() {
     setBusy("refresh");
     try {
@@ -355,15 +497,19 @@ export function useGrossMarginWorkbench(initialLibrary?: GrossMarginLibrary | nu
     try {
       const result = await saveGrossMarginPriceTable({
         platform: table.platform,
-        items: table.items.map((item) => ({
-          ...item,
-          unitPrice: (() => {
-            const raw = priceInputs[item.id] ?? item.unitPrice;
-            const amount = parseGrossMarginAmount(raw);
-            if ((typeof raw === "string" && !raw.trim()) || amount === null) throw new Error(`${item.name}单价必须是有效的非负数字`);
-            return amount;
-          })()
-        }))
+        items: table.items.map((item) => {
+          const raw = priceInputs[item.id] ?? item.unitPrice;
+          const unitPrice = parseGrossMarginAmount(raw);
+          if ((typeof raw === "string" && !raw.trim()) || unitPrice === null) {
+            throw new Error(`${item.name}单价必须是有效的非负数字`);
+          }
+          return {
+            ...item,
+            name: syncGrossMarginPriceText(item.name, unitPrice, item.quantityUnit),
+            unitPrice,
+            note: item.note ? syncGrossMarginPriceText(item.note, unitPrice, item.quantityUnit) : item.note
+          };
+        })
       });
       setLibrary(result.library);
       setPriceInputs(makePriceInputs(result.table));
@@ -528,6 +674,7 @@ export function useGrossMarginWorkbench(initialLibrary?: GrossMarginLibrary | nu
     setProjectName,
     accountName,
     accountPriceKind,
+    activeMaintenanceStandard,
     activePricePanelServiceConfigs,
     activeServiceConfigs,
     bulkMonitorModalOpen,
@@ -540,7 +687,11 @@ export function useGrossMarginWorkbench(initialLibrary?: GrossMarginLibrary | nu
     importModalOpen,
     library,
     loading,
+    maintenanceAdjustment,
+    maintenanceOrderType,
+    maintenanceStandardApplied,
     matchedAccount,
+    matchedMaintenanceStandards,
     originalPrice,
     platform,
     platformAccounts,
@@ -552,6 +703,7 @@ export function useGrossMarginWorkbench(initialLibrary?: GrossMarginLibrary | nu
     reviewTemplateValues,
     selectedOptions,
     splitDeliveryEnabled,
+    standardsSyncing,
     table,
     templateModalOpen,
     videoUrl,
@@ -562,9 +714,13 @@ export function useGrossMarginWorkbench(initialLibrary?: GrossMarginLibrary | nu
     closePriceEditor: () => setPriceEditorOpen(false),
     closeTemplateModal: () => setTemplateModalOpen(false),
     handleAccountNameChange,
+    handleApplyOneClickMaintenance,
     handleBulkMonitorSubmit,
     handleAccountPriceKindChange,
+    handleMaintenanceAdjustmentChange,
+    handleMaintenanceOrderTypeChange,
     handleRebateRateChange,
+    handleRefreshMaintenanceStandards,
     handleExportReview,
     handleImportTemplate,
     handlePlatformChange,
@@ -589,3 +745,13 @@ export function useGrossMarginWorkbench(initialLibrary?: GrossMarginLibrary | nu
 }
 
 export type GrossMarginWorkbenchController = ReturnType<typeof useGrossMarginWorkbench>;
+
+function areRecordsEqual<T extends Record<string, string | undefined>>(left: T, right: T) {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    if (left[key] !== right[key]) return false;
+  }
+  return true;
+}

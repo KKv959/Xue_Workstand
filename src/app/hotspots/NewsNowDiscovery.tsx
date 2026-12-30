@@ -1,13 +1,13 @@
 "use client";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { CircleAlert, ExternalLink, PanelsTopLeft, RefreshCw, Square } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CircleAlert, ExternalLink, Newspaper, PanelsTopLeft, RefreshCw, Square } from "lucide-react";
 import { getNewsNowStatus } from "@/lib/client";
 import { NEWSNOW_BRIDGE_CHANNEL, NEWSNOW_BRIDGE_VERSION, NEWSNOW_ORIGIN, NEWSNOW_URL, type NewsNowStatus, type NewsNowWorkbenchCommand, type NewsNowWorkbenchState } from "@/lib/newsnow";
 import { isNewsNowWorkbenchMessage, NEWSNOW_LAYOUT_KEY } from "@/lib/newsnow-workbench-state";
 
 const themeTokens = ["--bg", "--panel", "--panel-soft", "--text", "--text-strong", "--muted", "--line", "--line-strong", "--accent", "--accent-tint", "--rose", "--overlay", "--glass-popover", "--glass-blur", "--shadow-float", "--control-radius", "--radius-lg", "--motion-base", "--motion-slow"];
 
-export function NewsNowDiscovery({ navigation }: { navigation: ReactNode }) {
+export function NewsNowDiscovery() {
   const [status, setStatus] = useState<NewsNowStatus | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState(false);
@@ -105,7 +105,8 @@ export function NewsNowDiscovery({ navigation }: { navigation: ReactNode }) {
   }
 
   return <section className="newsnow-discovery" aria-label="NewsNow 资讯浏览">
-    <div className="newsnow-toolbar">{navigation}<div className="newsnow-actions">
+    <div className="newsnow-toolbar">
+      <h1><Newspaper size={16} aria-hidden="true" />资讯发现</h1>
       {workbench?.refreshing ? <span className="newsnow-refresh-status" role="status" aria-live="polite">{workbench.completed}/{workbench.total}</span> : null}
       <button ref={manage} className="btn compact newsnow-manage" disabled={!workbench} onClick={() => command("manage")} title="管理卡片，可恢复隐藏来源"><PanelsTopLeft size={14} /><span>管理卡片</span>{workbench?.hidden ? <small>{workbench.hidden}</small> : null}</button>
       <button className="btn compact icon-btn" disabled={!workbench && !bridgeError && status?.available} aria-label={workbench?.refreshing ? "停止刷新全部来源" : workbench ? "刷新全部来源" : "重新连接资讯"} title={workbench?.refreshing ? "停止刷新" : workbench ? `刷新全部 ${workbench.total} 个来源（含隐藏卡片）` : "重新连接"} aria-busy={workbench?.refreshing} onClick={() => workbench ? command(workbench.refreshing ? "cancel" : "refresh") : reconnect()}>{workbench?.refreshing ? <Square size={13} /> : <RefreshCw size={14} />}</button>
@@ -114,7 +115,7 @@ export function NewsNowDiscovery({ navigation }: { navigation: ReactNode }) {
         <summary className="btn compact icon-btn" aria-label={`${workbench.failures.length} 个来源刷新失败，查看详情`} title="查看刷新失败的来源"><CircleAlert size={14} /><small aria-hidden="true">{workbench.failures.length}</small></summary>
         <div className="newsnow-failure-panel"><strong>{workbench.failures.length} 个来源刷新失败</strong><ul>{workbench.failures.map(failure => <li key={failure.id}><b>{failure.label}</b>：{failure.reason}</li>)}</ul></div>
       </details> : null}
-    </div></div>
+    </div>
     {bridgeError ? <div className="newsnow-feedback" role="alert">{bridgeError}<button className="btn compact" onClick={reconnect}>重新连接</button></div> : null}
     {layoutError || workbench?.storageError ? <p className="newsnow-feedback" role="alert">{layoutError || workbench?.storageError}</p> : null}
     {status?.available ? <>
@@ -125,7 +126,6 @@ export function NewsNowDiscovery({ navigation }: { navigation: ReactNode }) {
     </> : <div className="newsnow-placeholder" aria-busy={!status}>
       <h2>{status ? "暂时无法打开资讯发现" : "正在打开资讯发现"}</h2>
       <p role={status ? "alert" : "status"}>{status?.message || "正在检查本机 NewsNow 服务…"}</p>
-      {status ? <p className="subtle">已有 AI 选题仍可在上方页签查看。</p> : null}
     </div>}
   </section>;
 }

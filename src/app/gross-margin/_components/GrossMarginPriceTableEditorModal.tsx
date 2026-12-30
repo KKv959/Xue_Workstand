@@ -6,6 +6,7 @@ import { useMemo, useRef, useState } from "react";
 import { Plus, Save, X } from "lucide-react";
 import { useFeedback } from "@/components/FeedbackProvider";
 import { ModalBackdrop } from "@/components/ModalBackdrop";
+import { parseGrossMarginAmount, syncGrossMarginPriceText } from "@/lib/gross-margin-calculator";
 import type {
   GrossMarginPriceOption,
   GrossMarginPriceTable,
@@ -77,7 +78,20 @@ export function GrossMarginPriceTableEditorModal({
 
   function updateRow(rowId: string, patch: Partial<DraftPriceOption>) {
     setError("");
-    setRows((current) => current.map((row) => (row.id === rowId ? { ...row, ...patch } : row)));
+    setRows((current) => current.map((row) => {
+      if (row.id !== rowId) return row;
+      const next = { ...row, ...patch };
+      if (patch.unitPrice !== undefined || patch.quantityUnit !== undefined) {
+        const trimmedPrice = next.unitPrice.trim();
+        const parsedPrice = trimmedPrice ? parseGrossMarginAmount(trimmedPrice) : null;
+        const unit = next.quantityUnit.trim();
+        if (parsedPrice !== null && unit) {
+          if (patch.name === undefined) next.name = syncGrossMarginPriceText(next.name, parsedPrice, unit);
+          if (patch.note === undefined) next.note = syncGrossMarginPriceText(next.note, parsedPrice, unit);
+        }
+      }
+      return next;
+    }));
   }
 
   function addRow() {
@@ -296,11 +310,11 @@ function normalizeDraftRows(rows: DraftPriceOption[]): GrossMarginPriceTableSave
     return {
       id: row.id,
       service: row.service,
-      name,
+      name: syncGrossMarginPriceText(name, unitPrice, quantityUnit),
       unitPrice,
       quantityUnit,
       minimumQuantity: minimumQuantity ?? null,
-      note: row.note.trim() || undefined,
+      note: row.note.trim() ? syncGrossMarginPriceText(row.note.trim(), unitPrice, quantityUnit) : undefined,
       active: row.active
     };
   });

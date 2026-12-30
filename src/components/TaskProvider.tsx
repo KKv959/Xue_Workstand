@@ -13,7 +13,6 @@ import {
   invalidateDraftsCache,
   invalidateEngagementRecordsCache,
   invalidateGrossMarginLibraryCache,
-  invalidateHotspotRadarCache,
   retryJob as retryJobRequest,
   startJob
 } from "@/lib/client";
@@ -449,7 +448,6 @@ function invalidateJobClientCaches(job: JobRecord) {
   if (job.dataChange?.resource === "gross-margin" || job.kind === "gross-margin-refresh") {
     invalidateGrossMarginLibraryCache();
   }
-  if (job.kind === "hotspot-refresh") invalidateHotspotRadarCache();
   if (job.kind === "write-copy") invalidateDraftsCache();
   if (job.kind === "engagement") {
     invalidateEngagementRecordsCache();

@@ -874,6 +874,26 @@ export type GrossMarginMonitorRecord = {
   updatedAt: string;
 };
 
+export type GrossMarginMaintenanceOrderType = "platform" | "private" | "daily";
+
+export type GrossMarginMaintenanceStandard = {
+  id: string;
+  platform: GrossMarginPriceTable["platform"];
+  accountName: string;
+  tier?: "major" | "minor";
+  orderType: GrossMarginMaintenanceOrderType;
+  orderTypeLabel: string;
+  playOptionHint?: "tech" | "normal";
+  metrics: Partial<Record<GrossMarginServiceKind, number>>;
+};
+
+export type GrossMarginMaintenanceStandardSource = {
+  standards: GrossMarginMaintenanceStandard[];
+  fetchedAt?: string;
+  stale: boolean;
+  warning?: string;
+};
+
 export type GrossMarginLibrary = {
   root: string;
   tables: GrossMarginPriceTable[];
@@ -885,6 +905,10 @@ export type GrossMarginLibrary = {
   accountSourceRefreshing?: boolean;
   accountSourceFallback?: boolean;
   accountSourceFallbackReason?: string;
+  maintenanceStandards?: GrossMarginMaintenanceStandard[];
+  maintenanceStandardsFetchedAt?: string;
+  maintenanceStandardsStale?: boolean;
+  maintenanceStandardsWarning?: string;
   monitorRecords: GrossMarginMonitorRecord[];
   monitorProjects: Array<{
     id: string;
@@ -1351,13 +1375,6 @@ export type JobStartInput =
         topicHint?: string;
         candidateCount?: number;
       };
-    }
-  | {
-      kind: "hotspot-refresh";
-      title?: string;
-      inputSummary?: string;
-      href?: string;
-      input: { retryReport?: boolean; continueAnalysis?: boolean; trendRadarIds?: string[]; native?: import("./trendradar-native-types").TrendRadarSettings };
     }
   | {
       kind: "gross-margin-refresh";

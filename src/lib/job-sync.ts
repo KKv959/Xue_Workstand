@@ -1,6 +1,10 @@
-import type { JobListItem, JobListResponse, JobRecord } from "./types";
+import type { JobKind, JobListItem, JobListResponse, JobRecord } from "./types";
 
 const JOB_LIST_LIMIT = 80;
+
+export function isRetiredJobKind(kind: JobKind) {
+  return kind === "project-style" || kind === "image-cover" || kind === "hotspot-refresh";
+}
 
 export function isTerminalJob(job: Pick<JobRecord, "status">) {
   return job.status === "completed" || job.status === "failed" || job.status === "cancelled" || job.status === "interrupted";

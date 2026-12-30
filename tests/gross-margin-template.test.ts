@@ -28,6 +28,13 @@ test("B站旧模板的播放单价转为动态字段并保留其他文案", () =
     "当前播放量（150/万）：\n播放量（172.5/万）：2W\n备注：预算按150/万");
 });
 
+test("抖音旧模板的星图/私单标题自动转为动态订单类型字段", () => {
+  const legacy = "【抖音-星图/私单】\n账号：{{accountName}}";
+  assert.equal(validateGrossMarginReviewTemplate(legacy, "douyin"), "【抖音-{{orderType}}】\n账号：{{accountName}}");
+  assert.equal(renderGrossMarginReviewTemplate(legacy, { orderType: "星图单", accountName: "最游话说" }, "douyin"), "【抖音-星图单】\n账号：最游话说");
+  assert.equal(renderGrossMarginReviewTemplate(legacy, { orderType: "私单", accountName: "最游话说" }, "douyin"), "【抖音-私单】\n账号：最游话说");
+});
+
 test("项目字段可插入、预览，已有空项目行自动填入且固定文案保持原样", () => {
   assert.ok(grossMarginReviewTemplateVariables.some(({ name, label }) => name === "projectName" && label === "项目"));
   for (const platform of ["douyin", "bilibili"] as const) {

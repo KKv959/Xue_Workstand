@@ -283,7 +283,7 @@ function AssetsPageContent() {
             </span>
             <div className="page-title-copy">
               <h1>评论生成</h1>
-              <p className="subtle">读取正文，匹配真实参考后生成。</p>
+              <p className="subtle">根据正文和平台语料模拟观众反馈。</p>
             </div>
           </div>
         </div>

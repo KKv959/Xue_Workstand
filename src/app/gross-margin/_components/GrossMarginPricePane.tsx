@@ -1,5 +1,5 @@
 import { Calculator, RefreshCw, Save, Settings2 } from "lucide-react";
-import { getActiveServiceOptions } from "@/lib/gross-margin-calculator";
+import { getActiveServiceOptions, parseGrossMarginAmount, syncGrossMarginPriceText } from "@/lib/gross-margin-calculator";
 import type { GrossMarginPriceOption } from "@/lib/types";
 import type { GrossMarginWorkbenchController } from "../_hooks/useGrossMarginWorkbench";
 import { PLATFORM_OPTIONS } from "../_lib/gross-margin-workbench-model";
@@ -130,14 +130,18 @@ function PriceGroup({
         <h3>{config.label}</h3>
       </div>
       <div className="gross-price-option-list">
-        {items.map((item) => (
-          <label className="gross-price-option" key={item.id}>
-            <span>{item.name}</span>
-            <span className="gross-price-input">
-              <PriceInput item={item} priceInputs={priceInputs} onPriceChange={onPriceChange} />
-            </span>
-          </label>
-        ))}
+        {items.map((item) => {
+          const draftPrice = priceInputs[item.id];
+          const unitPrice = parseGrossMarginAmount(draftPrice ?? item.unitPrice) ?? 0;
+          return (
+            <label className="gross-price-option" key={item.id}>
+              <span>{syncGrossMarginPriceText(item.name, unitPrice, item.quantityUnit)}</span>
+              <span className="gross-price-input">
+                <PriceInput item={item} priceInputs={priceInputs} onPriceChange={onPriceChange} />
+              </span>
+            </label>
+          );
+        })}
       </div>
     </section>
   );

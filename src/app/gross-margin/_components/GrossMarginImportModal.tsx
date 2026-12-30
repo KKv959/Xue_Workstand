@@ -183,7 +183,7 @@ function detectPlatform(template: string, url: string, fallbackPlatform: Platfor
   if (/BV[0-9A-Za-z]+|bilibili\.com/i.test(url) || template.includes("【B站】") || /投币|弹幕|蓝链点击/.test(template)) {
     return "bilibili";
   }
-  if (/douyin\.com\/video\/\d+|aweme/i.test(url) || template.includes("【抖音】") || /合作码|抖音ID|抖加|转发/.test(template)) {
+  if (/douyin\.com\/video\/\d+|aweme/i.test(url) || /【抖音(?:[-—－][^】]+)?】/.test(template) || /合作码|抖音ID|抖加|转发/.test(template)) {
     return "douyin";
   }
   return fallbackPlatform;

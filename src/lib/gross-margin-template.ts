@@ -1,6 +1,7 @@
 import type { GrossMarginPriceTable } from "./types";
 
 export const grossMarginReviewTemplateVariables = [
+  { name: "orderType", label: "订单类型" },
   { name: "projectName", label: "项目" },
   { name: "date", label: "日期" },
   { name: "accountName", label: "账号名" },
@@ -69,7 +70,7 @@ export function getDefaultGrossMarginReviewTemplate(platform: GrossMarginPriceTa
   }
 
   return [
-    "【抖音】",
+    "【抖音-{{orderType}}】",
     "项目：{{projectName}}",
     "账号：{{accountName}}",
     "抖音ID：{{douyinId}}",
@@ -94,6 +95,12 @@ export function normalizeGrossMarginReviewTemplateContent(content: string, platf
     .replace(/^([ \t]*项目[：:])[ \t]*$/gm, "$1{{projectName}}")
     .trim();
 
+  if (platform === "douyin") {
+    return normalized.replace(
+      /【抖音[ \t]*[-—－][ \t]*(?:星图单?|平台单)[ \t]*[/／][ \t]*私单】/g,
+      "【抖音-{{orderType}}】"
+    );
+  }
   if (platform !== "bilibili") return normalized;
   return normalized.replace(
     /^([ \t]*播放量[ \t]*[（(])[ \t]*\d+(?:\.\d+)?[ \t]*元?[ \t]*[/／][ \t]*(?:万|千|个|元)[ \t]*([）)][ \t]*[：:][ \t]*{{[ \t]*playValue[ \t]*}})/gm,

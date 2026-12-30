@@ -7,14 +7,48 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { generateEngagement } from "../src/lib/engagement";
+import { douyinBatchPlan, parseDouyinReview, selectDouyinComments } from "../src/lib/douyin-comment-generation";
+import { extractNativeEmotes } from "../src/lib/engagement-style";
 import { buildEngagementCommentResearch } from "../src/lib/engagement-research";
 import { getBilibiliExpandedComments } from "../src/lib/opencli-bilibili-comments";
 import { writeJsonFile } from "../src/lib/storage/fs";
+
+test("抖音按数量拆批，复核后控制问句、短评和单一表情的重复", () => {
+  for (const [count, batches] of [[1, 1], [5, 1], [50, 3], [150, 6], [300, 6]]) {
+    const plan = douyinBatchPlan(count);
+    assert.equal(plan.length, batches);
+    assert.ok(plan.every(batch => batch.requestedCount <= 100));
+    assert.ok(plan.reduce((sum, batch) => sum + batch.requestedCount, 0) > count);
+  }
+  const emotes = [...new Set(douyinBatchPlan(150).flatMap(batch => batch.choices))];
+  const candidates = [
+    ...Array.from({ length: 30 }, (_, i) => `第${i}天就可以拿到新手机了吗？`),
+    ...Array.from({ length: 20 }, (_, i) => `好吧${i}[捂脸]`),
+    ...emotes.map((emoji, i) => `第${i}回看到这里还是一样的心情${emoji}`),
+    ...Array.from({ length: 100 }, (_, i) => `我更在意这手机第${i}天还有多少电`),
+    ...Array.from({ length: 80 }, (_, i) => `第${i}回看到这儿`),
+    ...Array.from({ length: 30 }, (_, i) => `笑死${i}`)
+  ];
+  const verdict = parseDouyinReview({ issues: [[0, "无关"]], duplicates: [[1, 2]], questions: [] }, candidates.length);
+  assert.ok(verdict);
+  const questions = (text: string) => text.endsWith("？");
+  const selected = selectDouyinComments(candidates, verdict, 150, [], questions);
+  assert.equal(new Set(selected).size, 150);
+  assert.ok(!selected.includes(candidates[0]) && !selected.includes(candidates[1]));
+  assert.equal(selected.filter(questions).length, 12);
+  const marks = selected.flatMap(extractNativeEmotes);
+  assert.equal(marks.length, 34);
+  assert.ok(new Set(marks).size >= 20);
+  assert.ok(marks.filter(mark => mark === "[捂脸]").length <= 3);
+  assert.ok(selected.filter(text => text.length <= 6).length <= 10);
+  assert.deepEqual(selectDouyinComments(candidates, verdict, 150, [], questions), selected);
+});
 
 test("C 正式入口双平台采集固定参考，补足150条且不重跑规划采集", async () => {
   const env = { ...process.env }; const root = await mkdtemp(path.join(tmpdir(), "comment-c-pipeline-"));
   let plans = 0; let generated = 0; let reviewCalls = 0;
   let limited = false;
+  let invalidReview = true;
   const prompts: string[] = [];
   const server = createServer(async (req, res) => {
     let raw = ""; for await (const chunk of req) raw += chunk; const body = JSON.parse(raw);
@@ -22,26 +56,31 @@ test("C 正式入口双平台采集固定参考，补足150条且不重跑规划
     let content: string;
     if (system.includes("搜索计划")) {
       plans += 1; content = JSON.stringify({ sources: [{ query: "折叠手机", videoType: "实机体验", discussion: "取舍" }, { query: "手机屏幕", videoType: "使用体验", discussion: "屏幕" }], queries: ["折叠手机", "手机屏幕"] });
-    } else if (system.startsWith("为")) {
-      prompts.push(prompt); const count = Number(prompt.match(/输出包含 (\d+) 条评论/)?.[1]); assert.ok(count > 0);
+    } else if (system.includes("模拟观众反馈")) {
+      prompts.push(prompt); const count = Number(prompt.match(/独立新写(\d+)条/)?.[1]); assert.ok(count > 0);
       const returnedCount = limited ? 1 : prompts.length === 1 ? count - 3 : count;
       const subjects = ["外屏", "内屏", "铰链", "折痕", "机身", "电池", "镜头", "系统", "价格", "重量", "壳膜", "信号", "充电", "音效", "售后", "配色"];
       const actions = ["看表格", "回微信", "打游戏", "刷长文", "揣裤兜", "单手握", "分屏记", "拍夜景", "出差带", "放桌面", "开导航", "接电话", "看漫画"];
       const feelings = ["挺顺手", "有点沉", "先观望", "还凑合", "真肉疼", "蛮省事", "得适应", "怕磕碰", "够用了", "略尴尬", "挺耐看"];
       const comments = Array.from({ length: returnedCount }, () => {
         const id = ++generated;
-        return `${subjects[id % subjects.length]}<br>${actions[(id * 3 + Math.floor(id / 16)) % actions.length]}${feelings[(id * 5 + Math.floor(id / 13)) % feelings.length]}第${id}条`;
+        return `${subjects[id % subjects.length]}<br>${actions[(id * 3 + Math.floor(id / 16)) % actions.length]}${feelings[(id * 5 + Math.floor(id / 13)) % feelings.length]}第${id}条${String.fromCodePoint(0x4e00 + id)}${String.fromCodePoint(0x6000 + id)}`;
       });
       if (!limited && prompts.length === 1) comments.splice(0, 7, "啊", "[赞]", "https://example.com/test", "@张三", "很".repeat(150), "相同原句", "相同原句");
       content = JSON.stringify(comments);
     } else {
-      assert.match(system, /检查新生成/); reviewCalls += 1;
-      const payload = JSON.parse(prompt) as { comments: Array<{ id: number; text: string }>; existingComments: string[]; article: string };
-      if (!limited) assert.ok(payload.article.includes("#十年逐光"), "审核必须收到生成时的标题和话题标签");
-      assert.ok(payload.comments.length <= 200);
-      const firstPass = reviewCalls === 1;
-      const keep = payload.comments.filter((row) => limited ? row.id === 0 : !firstPass || row.id < 10);
-      content = JSON.stringify({ keep: keep.map((row) => row.id), reject: payload.comments.filter((row) => !keep.includes(row)).map((row) => ({ id: row.id, reason: "本轮重复观点" })) });
+      assert.match(system, /复核整组/);
+      reviewCalls++;
+      const payload = JSON.parse(prompt);
+      assert.ok(payload.article.includes("#十年逐光"));
+      assert.equal(payload.examples.length, 28);
+      assert.ok(payload.candidates.every((row: [number, string], i: number) => row[0] === i));
+      if (invalidReview) {
+        content = JSON.stringify({ questions: [payload.candidates.length], duplicates: [], issues: [] });
+      } else {
+        const issues = payload.candidates.slice(141).map(([id]: [number]) => [id, "重复"]);
+        content = JSON.stringify({ issues, duplicates: [], questions: [] });
+      }
     }
     res.setHeader("Content-Type", "text/event-stream");
     res.end("data: " + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
@@ -52,24 +91,29 @@ test("C 正式入口双平台采集固定参考，补足150条且不重跑规划
   Object.assign(process.env, { STYLE_LIBRARY_DIR: root, CHAT_API_KEY: "secret-token-for-audit-test", CHAT_MODEL: "fixture", CHAT_WIRE_API: "chat_completions", CHAT_BASE_URL: "http://127.0.0.1:" + address.port, CHAT_FALLBACK_ENABLED: "0", OPENCLI_NODE_BIN: process.execPath, OPENCLI_SCRIPT: path.resolve("tests/fixtures/engagement-c-cli.mjs"), OPENCLI_BROWSER_SESSION: "comment-c-fixture", COMMENT_TEST_EVENTS: eventFile });
   try {
     const request = { sourceType: "text" as const, title: "折叠手机 #十年逐光", text: "折叠手机的价格和使用取舍，屏幕展开更大。", targetPlatform: "douyin" as const, includeComments: true, commentCount: 150, includeDanmaku: false, danmakuCount: 0 };
+    await assert.rejects(generateEngagement(request, { checkpointId: "fixture-run" }), /复核的编号或格式无效/);
+    assert.equal(reviewCalls, 2, "复核编号越界后只自动纠正一次");
+    assert.equal(prompts.length, 6);
+    invalidReview = false;
     const result = await generateEngagement(request, { checkpointId: "fixture-run" });
     assert.equal(result.record.comments?.items.length, 150);
     assert.ok(result.record.comments.items.every((item) => item.platform === "douyin" && item.origin === "ai_generated"));
     assert.equal(plans, 1);
-    assert.equal(prompts.length, 4, "150条拆3批顺序生成，首批缺9条后仅补1次缺口");
-    assert.equal(reviewCalls, 0, "正式入口不得调用生成后 AI 审核");
-    assert.ok(prompts[1].includes("<已生成评论>"), "顺序第2批必须收到第1批已生成评论避免重复写同类梗");
-    assert.match(prompts[3], /补足缺少的 9 条评论/);
-    const priorComments = JSON.parse(prompts[3].split("<已生成评论>\n")[1].split("\n</已生成评论>")[0]);
-    assert.deepEqual(priorComments, result.record.comments.items.slice(0, 141).map((item) => item.text), "补量只接收已筛选的可用评论");
+    assert.equal(prompts.length, 7, "恢复复核后只补一批，之前的六批不重新生成");
+    assert.equal(reviewCalls, 4);
+    assert.equal(result.record.comments.engineVersion, "engagement-v20-douyin-parallel");
+    const first = prompts.slice(0, 6).map(prompt => JSON.parse(prompt));
+    assert.deepEqual(first.map(input => Number(input.request.match(/新写(\d+)条/)[1])).sort(), [36,39,40,42,43,45]);
+    assert.ok(first.every(input => input.可用表情.length >= 10 && !input.避免重复已有评论));
+    assert.ok(prompts.every(prompt => !/三国|卡池|赵云/.test(prompt)));
+    const priorComments = JSON.parse(prompts[6]).避免重复已有评论;
+    assert.deepEqual(priorComments, result.record.comments.items.slice(0, 141).map(item => item.text));
     assert.equal(result.record.comments.items.filter((item) => item.text === "相同原句").length, 1);
     assert.ok(result.record.comments.items.every((item) => !/https?:|@|<br>/.test(item.text) && item.text.length <= 140));
     assert.equal(result.record.comments.diagnostics?.generation?.transportRejectedCount, 1);
     assert.equal(result.record.comments.diagnostics?.generation?.nearDuplicateRejectedCount, 1);
-    assert.equal(result.record.comments.diagnostics?.generation?.outputReview, undefined);
-    assert.ok(prompts[0].includes("<当前视频>"));
-    assert.ok(!prompts[0].includes("<已生成评论>"));
-    assert.doesNotMatch(prompts[0], /先在心里想清楚|每条必须有独立触发点/);
+    assert.ok(result.record.comments.diagnostics?.generation?.outputReview?.rejectedCount);
+    assert.equal(result.record.comments.diagnostics?.generation?.supplementedCount, 9);
     assert.equal(result.record.comments?.diagnostics?.relatedResearch?.capturedCommentCount, 300);
     assert.ok((result.record.comments?.diagnostics?.relatedResearch?.voiceReferences?.length || 0) > 80);
     assert.equal(result.record.comments?.diagnostics?.relatedResearch?.review, undefined);
@@ -87,17 +131,17 @@ test("C 正式入口双平台采集固定参考，补足150条且不重跑规划
     assert.ok(researchCache.research.collectionSources.every((source: { videos: unknown[] }) => source.videos.length > 0 && source.videos.length <= 6));
     const auditDir = path.join(root, "engagement", ".cache", "model-calls");
     const auditFiles = await readdir(auditDir);
-    assert.equal(auditFiles.length, 5, "只记录1次规划与4次生成，不产生审核调用");
+    assert.equal(auditFiles.length, 12, "记录规划、七次生成和四次复核");
     const auditRecords = await Promise.all(auditFiles.map(async (file) => JSON.parse(await readFile(path.join(auditDir, file), "utf8"))));
     assert.ok(auditRecords.every((record) => record.status === "completed" && record.messages.length === 2 && record.elapsedMs >= 0));
     assert.doesNotMatch(JSON.stringify(auditRecords), /secret-token-for-audit-test|127\.0\.0\.1/);
     const generationMessages = auditRecords.filter((record) => record.policy === "comment_generate").map((record) => record.messages[1].content);
     assert.ok(generationMessages.every((message: string) => message.includes("视频标题（含话题标签）：折叠手机 #十年逐光")));
     assert.ok(auditRecords.every((record) => record.policy !== "comment_output_review"));
-    const referenceBlock = prompts[0].split("<表达参考>")[1].split("</表达参考>")[0];
-    const promptReferences = [...referenceBlock.matchAll(/^\[(\d+)\] (.+)$/gm)];
-    assert.deepEqual(promptReferences.map((row) => Number(row[1])), promptReferences.map((_, index) => index));
-    assert.deepEqual(promptReferences.map((row) => row[2]).sort(), researchCache.research.referenceSamples.map((sample: { text: string }) => sample.text).sort(), "提示词保留全部所选原话，不概括或改写");
+    const references = researchCache.research.referenceSamples.filter((sample: { platform: string }) => sample.platform === "douyin");
+    const reviewPrompts = generationMessages.map((message: string) => JSON.parse(message)).filter(row => row.candidates);
+    assert.ok(reviewPrompts.every(row => row.examples.every((text: string) =>
+      references.some((sample: { text: string }) => sample.text === text))), "复核仅使用同平台原句");
     const generatedBeforeResume = generated;
     await writeJsonFile(path.join(root, "settings/ai-models.json"), { schemaVersion: 1, revision: 1, updatedAt: null, overrides: { comment_output_review: { model: "unused-old-review-model", effort: "high" } } });
     const resumed = await generateEngagement(request, { checkpointId: "fixture-run" });
@@ -160,7 +204,7 @@ test("C 正式入口双平台采集固定参考，补足150条且不重跑规划
     for (const file of await readdir(pipelineDir)) {
       const checkpointPath = path.join(pipelineDir, file);
       const saved = JSON.parse(await readFile(checkpointPath, "utf8"));
-      saved.batches[0].index = 99;
+      saved.rounds[0].batches[0].index = 99;
       await writeJsonFile(checkpointPath, saved);
     }
     await assert.rejects(generateEngagement(request, { checkpointId: "fixture-run" }), /检查点损坏/);

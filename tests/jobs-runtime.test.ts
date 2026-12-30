@@ -5,7 +5,7 @@ import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 import { compactJobForPersistence, isResumableJobKind } from "../src/lib/job-persistence";
-import { applyJobListResponse, isActiveJob, isTerminalJob, selectJobList } from "../src/lib/job-sync";
+import { applyJobListResponse, isActiveJob, isRetiredJobKind, isTerminalJob, selectJobList } from "../src/lib/job-sync";
 import { resolveWriteBatchOutcome, writeVariantFailure } from "../src/lib/ai";
 import { startJobSchema } from "../src/lib/job-validation";
 import { parseStoredRecord, STORAGE_SCHEMA_VERSION } from "../src/lib/storage/schemas";
@@ -45,7 +45,7 @@ function localJobs(mocks: Record<string, unknown> = {}) {
       readJsonFile: async (p: string) => disk.get(p) ?? null,
       writeJsonFile: async (p: string, value: unknown) => { if (failing) throw new Error("模拟落盘失败"); disk.set(p, value); },
       storageFs: { mkdir: async () => {}, readdir: async () => [], stat: async () => ({ mtimeMs: 0, size: 0 }), rm: async () => {} } },
-    "./job-sync": { isActiveJob, isTerminalJob, selectJobList },
+    "./job-sync": { isActiveJob, isRetiredJobKind, isTerminalJob, selectJobList },
     "./job-persistence": { compactJobForPersistence, isResumableJobKind },
     "./job-validation": { startJobSchema },
     "./app-mode": { isJobKindAllowedForAppMode: () => true, assertJobKindAllowedForAppMode: () => {} },

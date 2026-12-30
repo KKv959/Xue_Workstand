@@ -143,7 +143,6 @@ type StartJobRequest = {
 | `collect-account` | `platform`、`name`、`limit` 1-50、`order`（`views` / `likes` / `favorites` / `comments` / `pubdate`）；`uidOrUrl`、`fromDate`、`toDate` 可选。 |
 | `single-video-transcribe` | `url`（完整 `http(s)` URL）；`titleHint` 可选。 |
 | `publish-copy` | `sourceText`；`platform`（`bilibili` / `douyin` / `both`，默认 `both`）、`topicHint`、`candidateCount` 1-10 可选。 |
-| `hotspot-refresh` | 空对象 `{}`。 |
 | `gross-margin-refresh` | `recordIds` 可选；传入时必须是字符串数组，不传表示刷新全部监控记录。 |
 
 ### 创建示例

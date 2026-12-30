@@ -1,16 +1,23 @@
 "use client";
 
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { normalizeGrossMarginAccountName } from "@/lib/gross-margin-account-names";
 import { WorkbenchSelect, WorkbenchSelectPopover } from "@/components/WorkbenchSelect";
 
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, RefreshCw, RotateCcw, Wand2 } from "lucide-react";
 import { Button, ComboBox, Input, ListBox, ListBoxItem } from "react-aria-components";
 import {
   getActiveServiceOptions,
   getMinimumQuantityWarning,
   getSelectedOption
 } from "@/lib/gross-margin-calculator";
-import type { GrossMarginAccountPrice } from "@/lib/types";
+import {
+  formatGrossMarginOrderTypeLabel,
+  formatMaintenanceAdjustment,
+  MAINTENANCE_ADJUSTMENT_MAX,
+  MAINTENANCE_ADJUSTMENT_MIN
+} from "@/lib/gross-margin-standards";
+import type { GrossMarginAccountPrice, GrossMarginMaintenanceOrderType } from "@/lib/types";
 import type { GrossMarginWorkbenchController } from "../_hooks/useGrossMarginWorkbench";
 import {
   formatMaintenanceOptionName,
@@ -24,14 +31,23 @@ type GrossMarginMaintenancePaneProps = Pick<
   GrossMarginWorkbenchController,
   | "accountName"
   | "accountPriceKind"
+  | "activeMaintenanceStandard"
   | "activeServiceConfigs"
   | "calculation"
   | "discountPrice"
   | "handleAccountNameChange"
   | "handleAccountPriceKindChange"
+  | "handleApplyOneClickMaintenance"
+  | "handleMaintenanceAdjustmentChange"
+  | "handleMaintenanceOrderTypeChange"
   | "handleRebateRateChange"
+  | "handleRefreshMaintenanceStandards"
   | "handleVideoUrlChange"
+  | "maintenanceAdjustment"
+  | "maintenanceOrderType"
+  | "maintenanceStandardApplied"
   | "matchedAccount"
+  | "matchedMaintenanceStandards"
   | "originalPrice"
   | "platform"
   | "platformAccounts"
@@ -42,6 +58,7 @@ type GrossMarginMaintenancePaneProps = Pick<
   | "setDiscountPrice"
   | "setQuantityInput"
   | "setSelectedOption"
+  | "standardsSyncing"
   | "table"
   | "updateOriginalPrice"
   | "videoUrl"
@@ -80,14 +97,23 @@ function GrossMarginAccountCombobox({ accounts, busy, onChange, value }: GrossMa
 export function GrossMarginMaintenancePane({
   accountName,
   accountPriceKind,
+  activeMaintenanceStandard,
   activeServiceConfigs,
   calculation,
   discountPrice,
   handleAccountNameChange,
   handleAccountPriceKindChange,
+  handleApplyOneClickMaintenance,
+  handleMaintenanceAdjustmentChange,
+  handleMaintenanceOrderTypeChange,
   handleRebateRateChange,
+  handleRefreshMaintenanceStandards,
   handleVideoUrlChange,
+  maintenanceAdjustment,
+  maintenanceOrderType,
+  maintenanceStandardApplied,
   matchedAccount,
+  matchedMaintenanceStandards,
   originalPrice,
   platform,
   platformAccounts,
@@ -98,6 +124,7 @@ export function GrossMarginMaintenancePane({
   setDiscountPrice,
   setQuantityInput,
   setSelectedOption,
+  standardsSyncing,
   table,
   updateOriginalPrice,
   videoUrl,
@@ -112,6 +139,61 @@ export function GrossMarginMaintenancePane({
     { kind: "custom" as const, label: "定制" },
     { kind: "implant" as const, label: "植入" }
   ];
+  const orderTypeOptions: Array<{ type: GrossMarginMaintenanceOrderType; label: string }> =
+    platform === "bilibili"
+      ? [
+          { type: "platform", label: formatGrossMarginOrderTypeLabel("bilibili", "platform") },
+          { type: "private", label: formatGrossMarginOrderTypeLabel("bilibili", "private") },
+          { type: "daily", label: formatGrossMarginOrderTypeLabel("bilibili", "daily") }
+        ]
+      : [
+          { type: "platform", label: formatGrossMarginOrderTypeLabel("douyin", "platform") },
+          { type: "private", label: formatGrossMarginOrderTypeLabel("douyin", "private") }
+        ];
+  const availableOrderTypes = new Set(matchedMaintenanceStandards.map((item) => item.orderType));
+  const activeOrderType = activeMaintenanceStandard?.orderType || maintenanceOrderType;
+  const activeOrderLabel = formatGrossMarginOrderTypeLabel(platform, activeOrderType);
+  const [sliderValue, setSliderValue] = useState(maintenanceAdjustment);
+  const sliderRafRef = useRef<number | null>(null);
+  const pendingSliderRef = useRef(maintenanceAdjustment);
+
+  useEffect(() => {
+    setSliderValue(maintenanceAdjustment);
+    pendingSliderRef.current = maintenanceAdjustment;
+  }, [maintenanceAdjustment]);
+
+  useEffect(() => () => {
+    if (sliderRafRef.current !== null) cancelAnimationFrame(sliderRafRef.current);
+  }, []);
+
+  function handleSliderInput(nextValue: number) {
+    setSliderValue(nextValue);
+    pendingSliderRef.current = nextValue;
+    if (sliderRafRef.current !== null) return;
+    sliderRafRef.current = requestAnimationFrame(() => {
+      sliderRafRef.current = null;
+      handleMaintenanceAdjustmentChange(pendingSliderRef.current);
+    });
+  }
+
+  function handleSliderReset() {
+    if (sliderRafRef.current !== null) {
+      cancelAnimationFrame(sliderRafRef.current);
+      sliderRafRef.current = null;
+    }
+    setSliderValue(0);
+    pendingSliderRef.current = 0;
+    handleMaintenanceAdjustmentChange(0);
+  }
+
+  const sliderSpan = MAINTENANCE_ADJUSTMENT_MAX - MAINTENANCE_ADJUSTMENT_MIN;
+  const sliderThumbPct = ((sliderValue - MAINTENANCE_ADJUSTMENT_MIN) / sliderSpan) * 100;
+  const sliderFillStart = Math.min(50, sliderThumbPct);
+  const sliderFillEnd = Math.max(50, sliderThumbPct);
+  const sliderTrackStyle = {
+    "--slider-fill-start": `${sliderFillStart}%`,
+    "--slider-fill-end": `${sliderFillEnd}%`
+  } as CSSProperties;
 
   return (
     <section className="pane gross-maintenance-pane">
@@ -233,6 +315,101 @@ export function GrossMarginMaintenancePane({
               />
             </div>
           </div>
+        </div>
+
+        <div className="gross-standard-bar" aria-label="一键维护标准">
+          <div className="gross-standard-actions">
+            <span aria-label="维护订单类型" className="gross-standard-order-types" role="group">
+              {orderTypeOptions.map((option) => {
+                const disabled = Boolean(matchedMaintenanceStandards.length) && !availableOrderTypes.has(option.type);
+                return (
+                  <button
+                    aria-pressed={activeOrderType === option.type}
+                    className={activeOrderType === option.type ? "active" : ""}
+                    disabled={disabled}
+                    key={option.type}
+                    onClick={() => handleMaintenanceOrderTypeChange(option.type)}
+                    type="button"
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </span>
+            <button
+              className={`btn compact${maintenanceStandardApplied ? " primary" : ""}`}
+              disabled={!activeMaintenanceStandard}
+              onClick={() => handleApplyOneClickMaintenance()}
+              title={activeMaintenanceStandard
+                ? `按「${activeMaintenanceStandard.accountName} · ${activeOrderLabel}」标准一键填入（${platform === "douyin" ? "播放按万，点赞按千，评藏转按十，dou+固定" : "播放按万取整，互动取百位，必火固定"}）`
+                : accountName.trim()
+                  ? "当前账号在维护标准表中暂无对应配置"
+                  : "请先选择账号或粘贴视频链接"}
+              type="button"
+            >
+              <Wand2 aria-hidden="true" size={14} />
+              一键维护
+            </button>
+            <button
+              aria-label="同步在线维护标准表"
+              className="btn compact icon-only"
+              disabled={standardsSyncing}
+              onClick={() => void handleRefreshMaintenanceStandards()}
+              title={standardsSyncing ? "正在同步在线维护标准表…" : "同步在线维护标准表"}
+              type="button"
+            >
+              <RefreshCw aria-hidden="true" className={standardsSyncing ? "spin" : undefined} size={13} />
+            </button>
+          </div>
+
+          <div className={`gross-standard-slider${!activeMaintenanceStandard ? " disabled" : ""}`}>
+            <label htmlFor="gross-standard-adjustment">浮动幅度</label>
+            <span className="gross-standard-bound">-20%</span>
+            <input
+              aria-label="维护数量浮动百分比"
+              className="gross-standard-range"
+              disabled={!activeMaintenanceStandard}
+              id="gross-standard-adjustment"
+              max={MAINTENANCE_ADJUSTMENT_MAX}
+              min={MAINTENANCE_ADJUSTMENT_MIN}
+              step={1}
+              style={sliderTrackStyle}
+              type="range"
+              value={sliderValue}
+              onChange={(event) => handleSliderInput(Number(event.target.value))}
+            />
+            <span className="gross-standard-bound">+20%</span>
+            <strong className={`gross-standard-percent${sliderValue !== 0 ? " active" : ""}`}>
+              {formatMaintenanceAdjustment(sliderValue)}
+            </strong>
+            <button
+              aria-hidden={sliderValue === 0}
+              aria-label="重置浮动为 0%"
+              className={`gross-standard-reset${sliderValue === 0 ? " is-hidden" : ""}`}
+              disabled={!activeMaintenanceStandard || sliderValue === 0}
+              onClick={handleSliderReset}
+              tabIndex={sliderValue === 0 ? -1 : 0}
+              title="重置为 0%"
+              type="button"
+            >
+              <RotateCcw aria-hidden="true" size={12} />
+            </button>
+          </div>
+
+          <span
+            className="gross-standard-hint"
+            title={activeMaintenanceStandard
+              ? `${activeMaintenanceStandard.accountName}（${activeOrderLabel}）· ${platform === "douyin" ? "播放按万，点赞按千，评藏转按十，dou+固定" : "播放按万，互动取百，必火固定"}`
+              : undefined}
+          >
+            {activeMaintenanceStandard
+              ? `已匹配：${activeMaintenanceStandard.accountName}（${activeOrderLabel}）`
+              : standardsSyncing
+                ? "正在同步维护标准表…"
+                : accountName.trim()
+                  ? "标准表中暂无该账号"
+                  : "选账号后可一键维护"}
+          </span>
         </div>
 
         <div className="gross-maintenance-table-wrap">

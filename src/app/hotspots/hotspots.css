@@ -1,59 +1,10 @@
-/* Hotspots route: NewsNow discovery iframe & TrendRadar native report tabs */
-.radar-page {
+.radar-discovery-page {
   display: flex;
   flex-direction: column;
-  gap: 18px;
   min-width: 0;
-  height: auto;
-  min-height: var(--workspace-page-height);
-}
-
-.radar-discovery-page {
   height: var(--workspace-page-height);
   min-height: 540px;
-  gap: 0;
   overflow: hidden;
-}
-
-.radar-discovery-page > header,
-.radar-discovery-page > nav {
-  flex-shrink: 0;
-}
-
-.radar-view-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  border-bottom: 1px solid var(--line);
-}
-
-.radar-content-tabs {
-  display: flex;
-  gap: 20px;
-}
-
-.radar-content-tabs button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 14px 2px;
-  background: none;
-  border: 0;
-  border-bottom: 3px solid transparent;
-  color: var(--muted);
-  font: inherit;
-  cursor: pointer;
-}
-
-.radar-content-tabs button[aria-pressed="true"] {
-  border-bottom-color: var(--accent);
-  color: var(--accent-strong);
-}
-
-.radar-content-tabs span {
-  font-size: 12px;
-  color: var(--muted);
 }
 
 .newsnow-discovery {
@@ -64,41 +15,20 @@
   gap: 10px;
 }
 
-.newsnow-toolbar,
-.newsnow-actions {
+.newsnow-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.newsnow-toolbar {
-  flex-wrap: nowrap;
-  gap: 8px;
   flex-shrink: 0;
-}
-
-.newsnow-toolbar .radar-compact-nav {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-}
-
-.radar-compact-nav .radar-content-tabs {
-  gap: 16px;
-  border: 0;
-}
-
-.radar-compact-nav .radar-content-tabs button {
-  padding: 8px 2px;
-  white-space: nowrap;
-  font-size: 13px;
-}
-
-.newsnow-toolbar .newsnow-actions {
-  flex-wrap: nowrap;
   gap: 4px;
+}
+
+.newsnow-toolbar h1 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 auto 0 0;
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .newsnow-toolbar .icon-btn {
@@ -248,21 +178,6 @@
 }
 
 @media (max-width: 900px) {
-  .radar-page {
-    gap: 16px;
-  }
-
-  .radar-view-toolbar {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 8px;
-    border-bottom: 0;
-  }
-
-  .radar-content-tabs {
-    border-bottom: 1px solid var(--line);
-  }
-
   .newsnow-refresh-status,
   .newsnow-manage > span {
     display: none;

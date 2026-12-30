@@ -24,6 +24,7 @@ export function buildEngagementRecordHref(recordId: string, baseHref = "/assets"
 }
 
 export function getJobResultHref(job: Pick<JobRecord, "href" | "kind" | "resultRef">) {
+  if (job.kind === "hotspot-refresh") return undefined;
   const href = job.resultRef?.href || job.href;
   if (job.kind === "engagement" && job.resultRef?.id) {
     return buildEngagementRecordHref(job.resultRef.id, href || "/assets");

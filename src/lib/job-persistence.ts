@@ -8,7 +8,6 @@ const resumableJobKinds = new Set<JobKind>([
   "transcribe-video",
   "batch-transcribe",
   "hotlist-refresh",
-  "hotspot-refresh",
   "gross-margin-refresh"
 ]);
 

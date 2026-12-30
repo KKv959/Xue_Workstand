@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Clapperboard, Image, MessageSquare, Newspaper, PenLine, RotateCcw, SlidersHorizontal } from "lucide-react";
+import { Check, Clapperboard, Image, MessageSquare, PenLine, RotateCcw, SlidersHorizontal } from "lucide-react";
 import { WorkbenchSelect } from "@/components/WorkbenchSelect";
 import { AI_EFFORTS, AI_POLICIES, type AiEffort, type AiSettingsView } from "@/lib/ai-policy-catalog";
 import { useAiSettings } from "./useAiSettings";
@@ -16,7 +16,6 @@ const modelLabels: Record<string, string> = {
   "gpt-5.6-sol": "5.6-Sol"
 };
 const groups = [
-  { name: "热点分析", icon: Newspaper, description: "发现值得关注的内容" },
   { name: "风格学习", icon: Clapperboard, description: "学习账号的表达方式" },
   { name: "对话写作", icon: PenLine, description: "从创作要求到完整稿件" },
   { name: "评论与弹幕", icon: MessageSquare, description: "理解正文，生成互动内容" },

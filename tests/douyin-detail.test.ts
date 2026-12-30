@@ -37,7 +37,7 @@ if(args[0]==='douyin' && args[1]==='detail') {
   for (const key of Object.keys(process.env)) if (/^OPENCLI_/.test(key)) delete process.env[key];
   Object.assign(process.env, { STYLE_LIBRARY_DIR: root, OPENCLI_SCRIPT: script, OPENCLI_NODE_BIN: process.execPath,
     DETAIL_EVENTS: events, DETAIL_PAYLOAD: JSON.stringify([payload]) });
-  try { await run(async () => (await readFile(events,"utf8")).trim().split("\n").filter(Boolean).map(line=>JSON.parse(line))); }
+  try { await run(async () => (await readFile(events,"utf8").catch(() => "")).trim().split("\n").filter(Boolean).map(line=>JSON.parse(line))); }
   finally {
     for (const key of Object.keys(process.env)) if (!(key in original)) delete process.env[key];
     globalThis.fetch = originalFetch;
@@ -60,6 +60,96 @@ test("维护页从搜索结果链接一次识别作者，无需视频媒体和�
   const result = await resolveGrossMarginVideoAccount(`https://www.douyin.com/root/search/example?modal_id=${id}`);
   assert.deepEqual(result, { platform: "douyin", accountName: "作者", videoTitle: "标题", currentPlayCount: null, videoUrl: url });
   assert.deepEqual(await events(), [["douyin", "detail", id]]);
+}));
+
+test("维护页识别抖音短链和完整链接优先走分享页直查，不启动 OpenCLI 浏览器", async () => fixture(async events => {
+  const shareUrl = "https://v.douyin.com/fastShare/";
+  const iesUrl = `https://www.iesdouyin.com/share/video/${id}/?from_ssr=1`;
+  const fetched: string[] = [];
+  const shareHtml = `<html><body><script>window._ROUTER_DATA = ${JSON.stringify({
+    loaderData: {
+      "video_(id)/page": {
+        videoInfoRes: {
+          item_list: [{ aweme_id: id, desc: "决赛见分晓！\n#王者荣耀", author: { nickname: "最游话说" } }]
+        }
+      }
+    }
+  })}</script></body></html>`;
+  globalThis.fetch = async (input) => {
+    const href = String(input);
+    fetched.push(href);
+    if (href === shareUrl) {
+      return new Response("", { status: 302, headers: { location: iesUrl } });
+    }
+    if (href === iesUrl || href === `https://www.iesdouyin.com/share/video/${id}/`) {
+      return new Response(shareHtml, { status: 200, headers: { "content-type": "text/html" } });
+    }
+    throw new Error(`unexpected url: ${href}`);
+  };
+
+  const fromShort = await resolveGrossMarginVideoAccount(shareUrl);
+  assert.deepEqual(fromShort, {
+    platform: "douyin",
+    accountName: "最游话说",
+    videoTitle: "决赛见分晓！ #王者荣耀",
+    currentPlayCount: null,
+    videoUrl: url
+  });
+  const fromModal = await resolveGrossMarginVideoAccount(`https://www.douyin.com/root/search/example?modal_id=${id}`);
+  assert.deepEqual(fromModal, fromShort);
+  assert.deepEqual(fetched, [shareUrl, iesUrl, `https://www.iesdouyin.com/share/video/${id}/`]);
+  assert.deepEqual(await events(), []);
+}));
+
+test("抖音分享页直查拒绝非可信跳转、ID 错配和空作者并回退 OpenCLI，取消时直接停止", async () => fixture(async events => {
+  process.env.DETAIL_PAYLOAD = JSON.stringify([{ aweme_id: id, desc: "回退标题", author: "回退作者" }]);
+
+  // 1. 跳转非抖音域名时拒绝请求目标域名并回退
+  const visited: string[] = [];
+  globalThis.fetch = async (input) => {
+    const href = String(input);
+    visited.push(href);
+    return new Response("", { status: 302, headers: { location: "https://evil.example/video/1" } });
+  };
+  const untrusted = await resolveGrossMarginVideoAccount("https://v.douyin.com/untrusted/");
+  assert.equal(untrusted.accountName, "回退作者");
+  assert.deepEqual(visited, ["https://v.douyin.com/untrusted/"]);
+
+  // 2. 短链解析出 ID 但分享页无可见作品时，将已解析的 ID 传给 OpenCLI 回退
+  globalThis.fetch = async (input) => {
+    const href = String(input);
+    if (href === "https://v.douyin.com/private/") {
+      return new Response("", { status: 302, headers: { location: `https://www.iesdouyin.com/share/video/${id}/` } });
+    }
+    return new Response(
+      `<script>window._ROUTER_DATA = ${JSON.stringify({ loaderData: { "video_(id)/page": { videoInfoRes: { item_list: [] } } } })}</script>`,
+      { status: 200 }
+    );
+  };
+  const fallbackWithId = await resolveGrossMarginVideoAccount("https://v.douyin.com/private/");
+  assert.equal(fallbackWithId.accountName, "回退作者");
+  assert.deepEqual((await events()).at(-1), ["douyin", "detail", id]);
+
+  // 3. 分享页返回错配 ID 时拒绝采用并回退
+  globalThis.fetch = async () => new Response(
+    `<script>window._ROUTER_DATA = ${JSON.stringify({
+      loaderData: { "video_(id)/page": { videoInfoRes: { item_list: [{ aweme_id: "7698583792730000674", desc: "错配", author: { nickname: "错误作者" } }] } } }
+    })}</script>`,
+    { status: 200 }
+  );
+  const mismatched = await resolveGrossMarginVideoAccount(url);
+  assert.equal(mismatched.accountName, "回退作者");
+
+  // 4. 调用方取消时立即中止，不回退 OpenCLI
+  const eventsBeforeAbort = (await events()).length;
+  globalThis.fetch = async (_input, init) => new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })), { once: true });
+  });
+  await assert.rejects(
+    resolveGrossMarginVideoAccount(url, { signal: AbortSignal.timeout(50) }),
+    error => error instanceof Error && error.name === "AbortError"
+  );
+  assert.equal((await events()).length, eventsBeforeAbort);
 }));
 
 test("单条媒体补全直接按作品 ID 查详情，不拉作者作品列表", async () => fixture(async events => {

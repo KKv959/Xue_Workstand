@@ -24,6 +24,22 @@ export const GROSS_MARGIN_SERVICE_CONFIGS: GrossMarginServiceConfig[] = [
   { service: "mustFire", label: "必火" }
 ];
 
+export const GROSS_MARGIN_PRICE_TEXT_PATTERN =
+  /(^|[^\d.])(\d+(?:\.\d+)?)(\s*元?\s*[/／]\s*)(?:万|千|个|元)(?=$|[\s，,。；;、）)（(])/g;
+
+const VALID_QUANTITY_UNITS = new Set(["万", "千", "个", "元"]);
+
+export function syncGrossMarginPriceText(text: string, unitPrice: number, quantityUnit: string) {
+  if (!text || !Number.isFinite(unitPrice) || unitPrice < 0 || !VALID_QUANTITY_UNITS.has(quantityUnit)) {
+    return text;
+  }
+  const formattedPrice = String(Number(unitPrice.toFixed(6)));
+  return text.replace(
+    GROSS_MARGIN_PRICE_TEXT_PATTERN,
+    (_match, prefix: string, _oldPrice: string, separator: string) => `${prefix}${formattedPrice}${separator}${quantityUnit}`
+  );
+}
+
 export function calculateGrossMargin({
   configs,
   discountPrice,
@@ -60,7 +76,7 @@ export function calculateGrossMargin({
       service: config.service,
       label: config.label,
       optionId: option?.id || "",
-      optionName: option?.name || "",
+      optionName: option ? syncGrossMarginPriceText(option.name, unitPrice, option.quantityUnit) : "",
       quantity,
       unitPrice,
       quantityUnit: option?.quantityUnit || "个",

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useId, useRef, useState, type CSSProperties } f
 import { CheckCircle2, ChevronDown, CircleStop, Clock3, ListTodo, Loader2, RefreshCw, X, XCircle } from "lucide-react";
 import { formatJobErrorMessage } from "@/lib/job-messages";
 import { defaultJobHref, getJobResultHref } from "@/lib/job-links";
-import { isActiveJob } from "@/lib/job-sync";
+import { isActiveJob, isRetiredJobKind } from "@/lib/job-sync";
 import type { JobRecord } from "@/lib/types";
 import { useOptionalTasks } from "./TaskProvider";
 import { ModalBackdrop } from "./ModalBackdrop";
@@ -336,7 +336,7 @@ function TaskRow({
         {readOnly && job.recoveryError ? (
           <Link className="btn small ghost task-center-row-action" href={defaultJobHref(job.kind)} onClick={onNavigate}>重新发起</Link>
         ) : null}
-        {readOnly && !job.recoveryError && (job.status === "failed" || job.status === "interrupted") && onRetry ? (
+        {readOnly && !isRetiredJobKind(job.kind) && !job.recoveryError && (job.status === "failed" || job.status === "interrupted") && onRetry ? (
           <button
             aria-busy={retrying}
             className="btn small ghost task-center-row-action"

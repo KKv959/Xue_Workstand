@@ -110,7 +110,7 @@ export const EngagementResultsPane = memo(function EngagementResultsPane({
             ) : null}
             {generation.reusedRelatedCommentCount ? <span>相关原评 {generation.reusedRelatedCommentCount}</span> : null}
             {generation.aiGeneratedCount ? <span>AI 生成 {generation.aiGeneratedCount}</span> : null}
-            {generation.outputReview ? <span>历史 AI 审核拒绝 {generation.outputReview.rejectedCount}/{generation.outputReview.reviewedCount}</span> : null}
+            {generation.outputReview ? <span>AI 复核剔除 {generation.outputReview.rejectedCount}/{generation.outputReview.reviewedCount}</span> : null}
             {relatedResearch?.sampleLibraryCount ? <span>样本库 {relatedResearch.sampleLibraryCount}</span> : null}
             {relatedResearch?.replySampleCount ? <span>回复讨论 {relatedResearch.replySampleCount}</span> : null}
             {relatedResearch?.sourceStats?.some((source) => source.status !== "completed")
@@ -132,7 +132,7 @@ export const EngagementResultsPane = memo(function EngagementResultsPane({
           </div>
         ) : null}
         <AssetTextList
-          empty={isGenerating ? "首批评论生成后会直接显示。" : "生成后会在这里显示评论。"}
+          empty={isGenerating ? "筛选完成后会显示可用评论。" : "生成后会在这里显示评论。"}
           items={activeComments.map((item) => item.text)}
           itemOrigins={commentOrigins}
           leadingActions={(

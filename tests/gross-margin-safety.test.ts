@@ -96,6 +96,7 @@ test("导出监控和保存单价接受必火字段，仍拒绝未知服务", as
     "@/lib/gross-margin-monitor-template": {},
     "@/lib/gross-margin-refresh": {},
     "@/lib/storage/gross-margin-projects": {},
+    "@/lib/storage/gross-margin-standards": {},
     "@/lib/gross-margin-projects": grossMarginProjects,
     "@/lib/platform-links": platformLinks,
     "@/lib/utils": utils,
@@ -291,10 +292,26 @@ test("临时库保留清空起量与零报价；损坏与新版拒读；更新�
   try {
     const initial = await readLibrary();
     const item = initial.tables[0].items.find(option => option.minimumQuantity)!;
-    await saveGrossMarginPriceTable({ platform: "douyin", items: [{ ...item, minimumQuantity: null }] });
+    const likeOption = initial.tables[0].items.find(option => option.service === "like")!;
+    const commentOption = initial.tables[0].items.find(option => option.service === "comment")!;
+    await saveGrossMarginPriceTable({
+      platform: "douyin",
+      items: [
+        { ...item, unitPrice: 60, minimumQuantity: null },
+        { ...likeOption, name: "35/千", unitPrice: 42, note: "35 / 千，1000 起安排" },
+        { ...commentOption, unitPrice: 0.8, note: "1 / 个" }
+      ]
+    });
     await fs.writeFile(path.join(root, "gross-margin/accounts.json"), JSON.stringify([{ platform: "douyin", name: "零植入", defaultPrice: 10, secondaryPrice: 0 }]));
     const library = await readLibrary();
-    assert.equal(library.tables[0].items.find(option => option.id === item.id)?.minimumQuantity, null);
+    const savedPlay = library.tables[0].items.find(option => option.id === item.id);
+    const savedLike = library.tables[0].items.find(option => option.id === likeOption.id);
+    const savedComment = library.tables[0].items.find(option => option.id === commentOption.id);
+    assert.equal(savedPlay?.minimumQuantity, null);
+    assert.equal(savedPlay?.note, "千川无视版，5w 起播放，60 元 / 万");
+    assert.equal(savedLike?.name, "42/千");
+    assert.equal(savedLike?.note, "42 / 千，1000 起安排");
+    assert.equal(savedComment?.note, "0.8 / 个");
     assert.equal(library.accounts[0].secondaryPrice, 0);
     assert.equal(JSON.parse(await fs.readFile(path.join(root, "gross-margin/douyin.json"), "utf8")).schemaVersion, 1);
     const created = await upsertGrossMarginMonitorRecord({ platform: "douyin", accountName: "测试", videoUrl: "https://video.invalid/test", videoKey: "test", sourceText: "测试", targetStats: { play: 100 } });
@@ -361,7 +378,7 @@ test("必火手动金额复用记录锁与revision，接受零，拒绝非法输
   const route = load<typeof import("../src/app/api/gross-margin/route")>("src/app/api/gross-margin/route.ts", {
     zod: { z }, "@/lib/api-route": apiRoute,
     "@/lib/gross-margin-monitor-template": {}, "@/lib/gross-margin-refresh": {},
-    "@/lib/storage/gross-margin-projects": {},
+    "@/lib/storage/gross-margin-projects": {}, "@/lib/storage/gross-margin-standards": {},
     "@/lib/gross-margin-projects": grossMarginProjects, "@/lib/platform-links": platformLinks,
     "@/lib/utils": utils, "@/lib/gross-margin-calculator": { parseGrossMarginAmount, parseGrossMarginMetric },
     "@/lib/storage": {
@@ -406,6 +423,7 @@ test("维护项目独立持久化；导出与补选读取同一项目表，保�
     const route = load<typeof import("../src/app/api/gross-margin/route")>("src/app/api/gross-margin/route.ts", {
       zod: { z }, "@/lib/api-route": apiRoute, "@/lib/gross-margin-monitor-template": {}, "@/lib/gross-margin-refresh": {},
       "@/lib/storage/gross-margin-projects": { getGrossMarginProjectSource: async () => source },
+      "@/lib/storage/gross-margin-standards": {},
       "@/lib/gross-margin-projects": grossMarginProjects, "@/lib/platform-links": platformLinks, "@/lib/utils": utils,
       "@/lib/gross-margin-calculator": { parseGrossMarginAmount, parseGrossMarginMetric },
       "@/lib/storage": { upsertGrossMarginMonitorRecord, updateGrossMarginMonitorRecord, getGrossMarginLibrary: readLibrary }
@@ -449,6 +467,7 @@ test("B站模板解析忽略当前播放量行，未获取不报错且数值不�
   const route = load<typeof import("../src/app/api/gross-margin/route")>("src/app/api/gross-margin/route.ts", {
     zod: { z }, "@/lib/api-route": apiRoute, "@/lib/gross-margin-monitor-template": {}, "@/lib/gross-margin-refresh": {},
     "@/lib/storage/gross-margin-projects": { getGrossMarginProjectSource: async () => ({ month: "2026-10", orders: [], stale: false }) },
+    "@/lib/storage/gross-margin-standards": {},
     "@/lib/gross-margin-projects": grossMarginProjects, "@/lib/platform-links": platformLinks, "@/lib/utils": utils,
     "@/lib/gross-margin-calculator": { parseGrossMarginAmount, parseGrossMarginMetric },
     "@/lib/storage": {

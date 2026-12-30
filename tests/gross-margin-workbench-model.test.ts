@@ -85,6 +85,7 @@ test("审核模板值会保留账号标识并按服务粒度生成首轮目标",
   });
 
   assert.equal(values.accountName, "测试账号");
+  assert.equal(values.orderType, "星图单");
   assert.equal(values.projectName, "手填项目");
   assert.equal(values.douyinId, "douyin-1");
   assert.equal(values.playLabel, "（播放）");
@@ -106,26 +107,42 @@ test("当前播放量保留真实零值，缺失或非法数据显式显示未�
   }
 });
 
-test("B站播放类型和模板读取当前单价，保留命名的播放通道", () => {
-  const option = makeOption({ id: "bilibili-play-default", service: "play", name: "150元/万", unitPrice: 150, quantityUnit: "万" });
-  const table: GrossMarginPriceTable = { platform: "bilibili", items: [option], updatedAt };
+test("抖音和B站单价变更时同步更新价格型类型名与模板文案，保留非价格命名", () => {
+  const bilibiliPlay = makeOption({ id: "bilibili-play-default", service: "play", name: "150元/万", unitPrice: 150, quantityUnit: "万" });
+  const bilibiliTable: GrossMarginPriceTable = { platform: "bilibili", items: [bilibiliPlay], updatedAt };
   for (const draft of ["172.5", "0"]) {
     const calculation = calculateGrossMargin({
       configs: [{ service: "play", label: "播放" }], discountPrice: 0, originalPrice: 0,
-      priceInputs: { [option.id]: draft }, quantityInputs: { ...makeEmptyQuantityInputs(), play: "2" },
-      selectedOptions: { play: option.id }, table
+      priceInputs: { [bilibiliPlay.id]: draft }, quantityInputs: { ...makeEmptyQuantityInputs(), play: "2" },
+      selectedOptions: { play: bilibiliPlay.id }, table: bilibiliTable
     });
     const values = buildGrossMarginTemplateValues({
       account: null, accountName: "", calculation, platform: "bilibili", splitDeliveryEnabled: false, videoUrl: ""
     });
-    assert.equal(formatMaintenanceOptionName("bilibili", option, draft), `${draft}元/万`);
+    assert.equal(formatMaintenanceOptionName("bilibili", bilibiliPlay, draft), `${draft}元/万`);
+    assert.equal(calculation.lines[0].optionName, `${draft}元/万`);
     assert.equal(calculation.lines[0].unitPrice, Number(draft));
     assert.equal(calculation.lines[0].total, 2 * Number(draft));
     assert.equal(values.playUnitPrice, `${draft}/万`);
   }
-  assert.equal(formatMaintenanceOptionName("bilibili", option), "150元/万");
-  assert.equal(formatMaintenanceOptionName("bilibili", { ...option, name: "正常通道（日速几千）" }, "172.5"), "正常通道");
-  assert.equal(formatMaintenanceOptionName("douyin", option, "172.5"), "150元/万");
+  assert.equal(formatMaintenanceOptionName("bilibili", bilibiliPlay), "150元/万");
+  assert.equal(formatMaintenanceOptionName("bilibili", { ...bilibiliPlay, name: "正常通道（日速几千）" }, "172.5"), "正常通道");
+
+  const douyinLike = makeOption({ id: "douyin-like-qianchuan-1000", service: "like", name: "35/千", unitPrice: 35, quantityUnit: "千" });
+  const douyinTable: GrossMarginPriceTable = { platform: "douyin", items: [douyinLike], updatedAt };
+  const douyinCalculation = calculateGrossMargin({
+    configs: [{ service: "like", label: "点赞" }], discountPrice: 0, originalPrice: 0,
+    priceInputs: { [douyinLike.id]: "42" }, quantityInputs: { ...makeEmptyQuantityInputs(), like: "2" },
+    selectedOptions: { like: douyinLike.id }, table: douyinTable
+  });
+  const douyinValues = buildGrossMarginTemplateValues({
+    account: null, accountName: "", calculation: douyinCalculation, platform: "douyin", splitDeliveryEnabled: false, videoUrl: ""
+  });
+  assert.equal(formatMaintenanceOptionName("douyin", douyinLike, "42"), "42/千");
+  assert.equal(douyinCalculation.lines[0].optionName, "42/千");
+  assert.equal(douyinValues.likeLabel, "（42/千）");
+  assert.equal(formatMaintenanceOptionName("douyin", bilibiliPlay, "172.5"), "172.5元/万");
+  assert.equal(formatMaintenanceOptionName("douyin", { ...douyinLike, name: "千川无视版（5w起）" }, "60"), "千川无视版");
 });
 
 test("评论弹幕目标只在有数量时生成跳转参数", () => {

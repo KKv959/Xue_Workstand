@@ -63,9 +63,11 @@ export function EngagementGeneratorPane({
           <div className="engagement-chain-summary" aria-label="评论生成链路">
             <strong>正文驱动</strong>
             <span>读取正文</span>
-            <span>精准采样</span>
-            <span>语料审查</span>
-            <span>AI 创作</span>
+            {supportsDanmaku ? (
+              <><span>精准采样</span><span>语料审查</span><span>AI 创作</span></>
+            ) : (
+              <><span>并行采样与生成</span><span>整组复核</span><span>筛选排序</span></>
+            )}
             <span>保存结果</span>
           </div>
           <div className="engagement-mode-row">

@@ -43,9 +43,9 @@ test("任务列表、详情和恢复共用兼容性边界，错误隔离且保�
     }
     await store("payload-future", { version: 2, input: { kind: "image-generation", input: imageInput } }, true);
     await store("payload-invalid", { version: 1, input: { kind: "image-generation" } }, true);
-    await store("payload-mismatch", { version: 1, input: { kind: "hotspot-refresh", input: {} } }, true);
+    await store("payload-mismatch", { version: 1, input: { kind: "gross-margin-refresh", input: {} } }, true);
     await store("retry-mismatch", { ...fixture("retry-mismatch"), status: "failed" });
-    await store("retry-mismatch", { version: 1, input: { kind: "hotspot-refresh", input: {} } }, true);
+    await store("retry-mismatch", { version: 1, input: { kind: "gross-margin-refresh", input: {} } }, true);
     await store("legacy-no-payload", { ...fixture("legacy-no-payload"), status: "queued", progress: 0 });
     await store("legacy-image-payload", { ...fixture("legacy-image-payload"), status: "queued", progress: 0 });
     await store("legacy-image-payload", { version: 1, input: { kind: "image-generation", input: imageInput } }, true);
@@ -94,6 +94,6 @@ test("任务版本和恢复输入保留旧字段、补默认值，并拒绝未�
   assert.equal(payload.input.input.commentCount, 50);
   assert.equal(payload.input.input.includeComments, true);
   assert.equal(startJobSchema.parse({ kind: "image-generation", title: "模型名称", input: imageInput }).title, "模型名称");
-  assert.deepEqual(startJobSchema.options.map(schema => schema.shape.kind.value).sort(), jobKinds.filter(kind => kind !== "project-style" && kind !== "image-cover").sort());
+  assert.deepEqual(startJobSchema.options.map(schema => schema.shape.kind.value).sort(), jobKinds.filter(kind => kind !== "project-style" && kind !== "image-cover" && kind !== "hotspot-refresh").sort());
   assert.deepEqual(jobKinds.map(defaultJobHref), ["/images", "/images", "/writer", "/writer", "/library", "/writer", "/library", "/library", "/assets", "/douyin-hotlist", "/library", "/tools", "/tools", "/hotspots", "/gross-margin/monitor"]);
 });
