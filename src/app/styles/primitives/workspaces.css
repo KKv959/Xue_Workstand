@@ -136,6 +136,7 @@
 .history-loading-list {
   display: grid;
   gap: 8px;
+  animation: skeleton-delayed-reveal var(--motion-fast) var(--ease-out) 180ms both;
 }
 
 .history-placeholder-row {

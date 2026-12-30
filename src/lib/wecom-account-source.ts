@@ -320,8 +320,8 @@ function parseBilibiliAccount(cells: string[], headers: Record<string, number>, 
 function splitMarkdownRow(line: string) {
   return line
     .slice(1, line.endsWith("|") ? -1 : undefined)
-    .split("|")
-    .map((cellValue) => cellValue.trim());
+    .split(/(?<!\\)\|/)
+    .map((cellValue) => cellValue.replace(/\\\|/g, "|").trim());
 }
 
 function isAccountSectionNote(name: string, cells: string[]) {

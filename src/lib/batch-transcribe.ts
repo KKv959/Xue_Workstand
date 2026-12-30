@@ -132,12 +132,16 @@ async function processVideos(
   candidates: Video[]
 ) {
   throwIfAborted(hooks.signal);
-  const concurrency = input.platform === "douyin" ? resolveDouyinBatchConcurrency() : 1;
+  const concurrency = input.platform === "douyin"
+    ? resolveDouyinBatchConcurrency()
+    : resolveBilibiliBatchConcurrency();
   let douyinMediaUrls = new Map<string, string>();
   if (input.platform === "douyin") {
-    const pendingCount = candidates.filter((video) => !videoHasTranscript(video)).length;
-    if (pendingCount) hooks.onMediaPreloadStart?.({ total: pendingCount });
-  douyinMediaUrls = await preloadDouyinMediaUrls(account, candidates, result, hooks.signal);
+    const missingUrlVideos = candidates.filter((video) => !videoHasTranscript(video) && !videoHasDirectDownloadUrl(video));
+    if (missingUrlVideos.length >= 2) {
+      hooks.onMediaPreloadStart?.({ total: missingUrlVideos.length });
+      douyinMediaUrls = await preloadDouyinMediaUrls(account, missingUrlVideos, result, hooks.signal);
+    }
   }
   let nextIndex = 0;
   let stopped = false;
@@ -272,6 +276,16 @@ function resolveDouyinBatchConcurrency() {
   const parsed = Number.parseInt(process.env.DOUYIN_TRANSCRIBE_CONCURRENCY || "", 10);
   if (!Number.isFinite(parsed)) return 3;
   return Math.min(Math.max(parsed, 1), 4);
+}
+
+function resolveBilibiliBatchConcurrency() {
+  const parsed = Number.parseInt(process.env.BILIBILI_TRANSCRIBE_CONCURRENCY || "", 10);
+  if (!Number.isFinite(parsed)) return 1;
+  return Math.min(Math.max(parsed, 1), 3);
+}
+
+function videoHasDirectDownloadUrl(video: Video) {
+  return Boolean(video.raw && typeof video.raw === "object" && "downloadUrl" in video.raw && typeof (video.raw as { downloadUrl?: unknown }).downloadUrl === "string" && (video.raw as { downloadUrl: string }).downloadUrl.trim());
 }
 
 function videoHasTranscript(video: Pick<Video, "transcriptStatus" | "transcriptPath">) {

@@ -230,6 +230,7 @@ export async function getDouyinRelatedTopicComments(
     excludedVideoIds?: string[];
     signal?: AbortSignal;
     deadlineMs?: number;
+    onSourceCollected?: (samples: DouyinRelatedCommentSample[]) => void;
     onTiming?: OpenCliTimingSink;
   } = {}
 ): Promise<DouyinRelatedCommentResult> {
@@ -296,11 +297,13 @@ export async function getDouyinRelatedTopicComments(
         .filter((comment) => !containsPlatformUserMention(comment.text))
         .slice(0, commentLimit);
       comments.push(...selectedComments.map((comment) => comment.text));
-      commentSamples.push(...selectedComments.map((comment) => ({
+      const sourceSamples = selectedComments.map((comment) => ({
         ...comment,
         videoId: video.id,
         videoTitle: video.title
-      })));
+      }));
+      commentSamples.push(...sourceSamples);
+      if (sourceSamples.length) options.onSourceCollected?.(sourceSamples);
       collectionAttempts.push({ videoId: video.id, requestedCount: commentLimit, collectedCount: row.comments.length,
         acceptedCount: selectedComments.length, pages: row.pageTrace, stopReason: row.stopReason, elapsedMs: row.ms, error: row.error });
       options.collectionBudget?.add(selectedComments.map((comment) => comment.text));
@@ -568,31 +571,35 @@ export async function collectDouyinPostVideosBatch(input: {
   if (!input.accounts.length) return [];
 
   const concurrency = Math.min(Math.max(input.concurrency, 1), input.accounts.length);
+  const results: DouyinBatchVideoCollectResult[] = [];
+  let accessError: string | null = null;
+  let sessionPrimed = false;
+  const emit = async (result: DouyinBatchVideoCollectResult) => {
+    await input.onResult?.(result);
+    results.push(result);
+  };
+  const chunkSize = input.ranking ? Math.max(6, concurrency) : Math.max(6, concurrency * 3);
 
-  return withSharedOpenCliBrowserSession(async (workspace) => {
-    const results: DouyinBatchVideoCollectResult[] = [];
-    let accessError: string | null = null;
-    const emit = async (result: DouyinBatchVideoCollectResult) => {
-      await input.onResult?.(result);
-      results.push(result);
-    };
-    try {
-      await ensureDouyinBatchSession(workspace, input.accounts[0].uid, input.signal);
-    } catch (error) {
-      if (input.signal?.aborted || isAbortError(error)) throw createAbortError();
-      for (const account of input.accounts) await emit(makeFailedDouyinBatchCollectResult(account, `抖音共享会话初始化失败：${formatErrorMessage(error)}`));
-      return results;
+  // 按 chunk 分段申请共享浏览器租约，避免长热榜批量刷新长达数分钟独占锁阻塞评论/单视频/毛利等交互任务。
+  for (const accounts of chunkItems(input.accounts, chunkSize)) {
+    if (input.signal?.aborted) throw createAbortError();
+    if (accessError) {
+      const reason = pausedDouyinRefreshError(accessError);
+      for (const account of accounts) await emit(makeFailedDouyinBatchCollectResult(account, reason));
+      continue;
     }
-    const chunkSize = input.ranking ? Math.max(6, concurrency) : Math.max(12, concurrency * 4);
-    for (const accounts of chunkItems(input.accounts, chunkSize)) {
-      if (input.signal?.aborted) throw createAbortError();
-      if (accessError) {
-        const reason = pausedDouyinRefreshError(accessError);
-        for (const account of accounts) await emit(makeFailedDouyinBatchCollectResult(account, reason));
-        continue;
-      }
 
-      let chunkResults: DouyinBatchVideoCollectResult[];
+    const chunkResults: DouyinBatchVideoCollectResult[] = await withSharedOpenCliBrowserSession(async (workspace): Promise<DouyinBatchVideoCollectResult[]> => {
+      if (!sessionPrimed) {
+        try {
+          await ensureDouyinBatchSession(workspace, accounts[0].uid, input.signal);
+          sessionPrimed = true;
+        } catch (error) {
+          if (input.signal?.aborted || isAbortError(error)) throw createAbortError();
+          const msg = `抖音共享会话初始化失败：${formatErrorMessage(error)}`;
+          return accounts.map((account) => makeFailedDouyinBatchCollectResult(account, msg));
+        }
+      }
       try {
         const parsed = input.ranking
           ? await collectRankedDouyinPages(workspace, accounts, input)
@@ -604,7 +611,7 @@ export async function collectDouyinPostVideosBatch(input: {
             input.signal
           ));
         if (!Array.isArray(parsed)) throw new Error("抖音批量接口返回无效结果");
-        chunkResults = accounts.map((account) => {
+        return accounts.map((account) => {
           const raw = parsed.find((row) => row?.accountId === account.id);
           if (raw?.status !== "completed" || !Array.isArray(raw.rows)) return makeFailedDouyinBatchCollectResult(account, raw?.error || "抖音批量接口缺少账号结果");
           const rows = raw.rows as unknown[];
@@ -620,17 +627,18 @@ export async function collectDouyinPostVideosBatch(input: {
         if (input.signal?.aborted || isAbortError(error)) throw createAbortError();
         const message = formatErrorMessage(error);
         const normalizedAccessError = getDouyinAccessError(message);
-        chunkResults = accounts.map((account) => makeFailedDouyinBatchCollectResult(
+        return accounts.map((account) => makeFailedDouyinBatchCollectResult(
           account,
           normalizedAccessError || `抖音账号「${account.name}」采集失败：${message}`
         ));
       }
-      for (const result of chunkResults) await emit(result);
-      accessError = chunkResults.map((result) => getDouyinAccessError(result.error || "")).find(Boolean) || null;
-    }
+    }, { signal: input.signal });
 
-    return results;
-  }, { signal: input.signal });
+    for (const result of chunkResults) await emit(result);
+    accessError = chunkResults.map((result) => getDouyinAccessError(result.error || "")).find(Boolean) || null;
+  }
+
+  return results;
 }
 
 async function collectRankedDouyinPages(
@@ -649,10 +657,14 @@ async function collectRankedDouyinPages(
       if (input.signal?.aborted) throw createAbortError();
       if (visited.has(cursor)) throw new Error("抖音历史分页游标重复，请重试采集。");
       visited.add(cursor);
-      const parsed = parseJsonish(await runOpenCli(buildOpenCliBrowserArgs(workspace, "eval", [buildDouyinBatchPostExtractJs({
-        accounts: [account], concurrency: 1, limit: Math.min(input.limit, 500), ranking: input.ranking,
-        fromDate: input.fromDate, toDate: input.toDate, pageCursor: cursor, pageBudget: 5
-      })]), { timeout: 110_000, signal: input.signal }));
+      const parsed = parseJsonish(await retryDetachedBrowserRead(
+        () => runOpenCli(buildOpenCliBrowserArgs(workspace, "eval", [buildDouyinBatchPostExtractJs({
+          accounts: [account], concurrency: 1, limit: Math.min(input.limit, 500), ranking: input.ranking,
+          fromDate: input.fromDate, toDate: input.toDate, pageCursor: cursor, pageBudget: 5
+        })]), { timeout: 110_000, signal: input.signal }),
+        () => ensureDouyinBatchSession(workspace, account.uid, input.signal),
+        input.signal
+      ));
       const result = Array.isArray(parsed) ? parsed[0] : null;
       if (result?.status !== "completed" || !Array.isArray(result.rows)) {
         throw new Error(result?.error || "抖音历史分页返回无效结果，请重试采集。");
@@ -744,7 +756,7 @@ export async function checkDouyinVideoAvailability(
   }
 
   try {
-    const rows = await getDouyinVideoRows(account, { limit: 50, signal: options.signal });
+    const rows = await getDouyinVideoRows(account, { limit: DOUYIN_USER_VIDEOS_LIMIT, signal: options.signal });
     const row = rows.find((item) => getDouyinRowAwemeId(item) === awemeId);
     if (row) {
       return {
@@ -752,9 +764,16 @@ export async function checkDouyinVideoAvailability(
         reason: findDouyinMediaUrl(row) ? "" : "视频仍在账号列表中，但 opencli 没有返回可转写媒体地址。"
       };
     }
+    // opencli user-videos 上限为 20 条，若已拉满 20 条仍未命中，可能是更早的历史视频而非已删除。
+    if (rows.length >= DOUYIN_USER_VIDEOS_LIMIT) {
+      return {
+        visible: null,
+        reason: `当前仅检查了账号最近 ${DOUYIN_USER_VIDEOS_LIMIT} 条作品，历史视频可能不在此范围内。`
+      };
+    }
     return {
       visible: false,
-      reason: "当前账号最近 50 条视频里找不到这条，可能已删除、隐藏、下架，或账号权限不可见。"
+      reason: `当前账号最近 ${rows.length} 条视频里找不到这条，可能已删除、隐藏、下架，或账号权限不可见。`
     };
   } catch (error) {
     if (isAbortError(error)) throw error;

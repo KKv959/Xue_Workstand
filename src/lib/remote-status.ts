@@ -14,32 +14,45 @@ const startedAt = process.env.APP_STARTED_AT || new Date().toISOString();
 const CACHE_TTL_MS = 60_000;
 // 过期但不太旧的结果先返回，后台再体检；体检要启动 opencli / ffmpeg，约 1 秒。
 const STALE_MAX_MS = 10 * 60_000;
+const PUBLIC_FRESH_MIN_INTERVAL_MS = 10_000;
 
-let cached: { expiresAt: number; value: RemoteStatusResponse } | null = null;
-let pending: Promise<RemoteStatusResponse> | null = null;
+const globalRemoteStatus = globalThis as typeof globalThis & {
+  __remoteStatusCache?: { expiresAt: number; updatedAt: number; value: RemoteStatusResponse } | null;
+  __remoteStatusPending?: Promise<RemoteStatusResponse> | null;
+};
 
-export async function getRemoteStatus(options: { fresh?: boolean } = {}) {
+export async function getRemoteStatus(options: { fresh?: boolean; publicRequest?: boolean } = {}) {
   const now = Date.now();
+  const cached = globalRemoteStatus.__remoteStatusCache ?? null;
+  const pending = globalRemoteStatus.__remoteStatusPending ?? null;
+  if (options.fresh && options.publicRequest && cached && now - cached.updatedAt < PUBLIC_FRESH_MIN_INTERVAL_MS) {
+    return cached.value;
+  }
   if (!options.fresh && cached && cached.expiresAt > now) return cached.value;
   if (!options.fresh && cached && cached.expiresAt + STALE_MAX_MS > now) {
     if (!pending) void startRemoteStatusRefresh().catch(() => undefined);
     return cached.value;
   }
-  if (!options.fresh && pending) return pending;
+  // 即使 fresh=1 也合并在途体检请求，避免并发刷新放大本机子进程数量。
+  if (pending) return pending;
   return startRemoteStatusRefresh();
 }
 
 function startRemoteStatusRefresh(): Promise<RemoteStatusResponse> {
   const request: Promise<RemoteStatusResponse> = buildRemoteStatus().then((value) => {
-    cached = {
-      expiresAt: Date.now() + CACHE_TTL_MS,
+    const now = Date.now();
+    globalRemoteStatus.__remoteStatusCache = {
+      expiresAt: now + CACHE_TTL_MS,
+      updatedAt: now,
       value
     };
     return value;
   }).finally(() => {
-    if (pending === request) pending = null;
+    if (globalRemoteStatus.__remoteStatusPending === request) {
+      globalRemoteStatus.__remoteStatusPending = null;
+    }
   });
-  pending = request;
+  globalRemoteStatus.__remoteStatusPending = request;
   return request;
 }
 

@@ -1,4 +1,4 @@
-import { isJobExecuting, listJobSummaries } from "@/lib/jobs";
+import { getJob, isJobExecuting, listJobSummaries } from "@/lib/jobs";
 import { z } from "zod";
 import { apiJson, parseJsonBody } from "@/lib/api-route";
 import { assertJobKindAllowedForAppMode } from "@/lib/app-mode";
@@ -33,7 +33,7 @@ export async function GET(request: Request) {
     }
     const offset = z.coerce.number().int().min(0).parse(searchParams.get("offset") || 0);
     const canvasId = imageCanvasIdSchema.optional().parse(searchParams.get("canvasId") || undefined);
-    const limit = z.coerce.number().int().min(1).parse(searchParams.get("limit") || 40);
+    const limit = z.coerce.number().int().min(1).max(100).parse(searchParams.get("limit") || 40);
     return listImageRecords(offset, limit, canvasId);
   }, { fallbackMessage: "读取生图历史失败" });
 }
@@ -46,18 +46,19 @@ export async function DELETE(request: Request) {
   return apiJson(async () => {
     assertJobKindAllowedForAppMode("image-generation");
     const input = await parseJsonBody(request, deleteSchema);
-    const jobs = await listJobSummaries({ all: true });
     if (input.action === "delete") {
-      const job = jobs.find((item) => item.id === input.id);
+      const job = await getJob(input.id).catch(() => null);
       if (isJobExecuting(input.id) || (job && (job.status === "running" || job.status === "queued"))) throw Object.assign(new Error("图片仍在生成，请等待完成或停止后再删除。"), { statusCode: 409 });
       return deleteImageRecords([input.id]);
     }
-    const ids: string[] = [];
-    for (const job of jobs) {
-      if (job.kind !== "image-generation" || job.status !== "failed" || isJobExecuting(job.id)) continue;
-      const record = await getImageRecord(job.id);
-      if (record && !record.deletedAt && !record.images.length) ids.push(record.id);
-    }
+    const jobs = await listJobSummaries({ all: true });
+    const failedJobIds = jobs
+      .filter((job) => job.kind === "image-generation" && job.status === "failed" && !isJobExecuting(job.id))
+      .map((job) => job.id);
+    const records = await mapWithConcurrency(failedJobIds, 8, (jobId) => getImageRecord(jobId));
+    const ids = records
+      .filter((record): record is NonNullable<Awaited<ReturnType<typeof getImageRecord>>> => Boolean(record && !record.deletedAt && !record.images.length))
+      .map((record) => record.id);
     return deleteImageRecords(ids);
   }, { fallbackMessage: "删除生图记录失败" });
 }

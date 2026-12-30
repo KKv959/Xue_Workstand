@@ -550,22 +550,12 @@
 }
 
 .progress-fill.indeterminate {
-  width: 42%;
-  animation: progress-indeterminate 1.15s ease-out infinite;
+  width: 100%;
+  opacity: 0.42;
 }
 
 .engagement-generator-pane .progress-fill:not(.indeterminate) {
   transition: width var(--motion-base) var(--ease-apple);
-}
-
-@keyframes progress-indeterminate {
-  0% {
-    transform: translateX(-110%);
-  }
-
-  100% {
-    transform: translateX(240%);
-  }
 }
 
 @media (min-width: 1181px) {

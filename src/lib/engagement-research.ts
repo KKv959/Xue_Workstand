@@ -159,6 +159,13 @@ type PlatformResearchRow = {
 };
 
 type ResearchProgress = (message: string) => void | Promise<void>;
+type ResearchOptions = {
+  platform?: Platform;
+  excludedVideoIds?: string[];
+  signal?: AbortSignal;
+  onProgress?: ResearchProgress;
+  onDouyinReferences?: (references: string[]) => void;
+};
 
 async function researchModelCall(
   stage: string,
@@ -178,13 +185,27 @@ async function researchModelCall(
     });
   } catch (error) {
     throwIfAborted(options.signal);
+    const isNetworkError = error instanceof Error && /ECONNRESET|socket|other side closed|模型连接中断|连接异常/i.test(error.message);
+    if ((options.stream ?? true) && isNetworkError) {
+      await onProgress?.(`${stage}：流式连接中断，切换非流式重试`);
+      try {
+        return await chatCompleteStrict(messages, effort, {
+          ...options,
+          stream: false,
+          retryTransientFailure: false
+        });
+      } catch (retryError) {
+        throwIfAborted(options.signal);
+        throw new Error(`${stage}失败：${retryError instanceof Error ? retryError.message : "模型调用异常"}`, { cause: retryError });
+      }
+    }
     throw new Error(`${stage}失败：${error instanceof Error ? error.message : "模型调用异常"}`, { cause: error });
   }
 }
 
 export async function buildEngagementCommentResearch(
   brief: EngagementResearchBrief,
-  options: { platform?: Platform; excludedVideoIds?: string[]; signal?: AbortSignal; onProgress?: ResearchProgress } = {}
+  options: ResearchOptions = {}
 ): Promise<EngagementCommentResearch> {
   throwIfAborted(options.signal);
   const cacheKey = shortHash(`${ENGAGEMENT_RESEARCH_VERSION}:${JSON.stringify({
@@ -205,7 +226,7 @@ export async function buildEngagementCommentResearch(
 async function buildEngagementCommentResearchUnlocked(
   cacheKey: string,
   brief: EngagementResearchBrief,
-  options: { platform?: Platform; excludedVideoIds?: string[]; signal?: AbortSignal; onProgress?: ResearchProgress }
+  options: ResearchOptions
 ): Promise<EngagementCommentResearch> {
   throwIfAborted(options.signal);
   const cached = await readEngagementCache<{
@@ -224,7 +245,7 @@ async function buildEngagementCommentResearchUnlocked(
   const queryPlan = await planEngagementResearchQueries(brief, options.signal, options.onProgress, cacheKey);
   const targetPlatform = options.platform || "douyin";
   const platformRows = await collectPlatformResearch(
-    queryPlan.queries, targetPlatform, options.excludedVideoIds || [], options.signal, options.onProgress
+    queryPlan.queries, targetPlatform, options.excludedVideoIds || [], options.signal, options.onProgress, options.onDouyinReferences
   );
   throwIfAborted(options.signal);
   const capturedSamples = dedupeHotCommentSamples(platformRows
@@ -241,7 +262,7 @@ async function buildEngagementCommentResearchUnlocked(
     throw new Error(`抓到的 ${capturedSamples.length} 条评论全部来自疑似商单灌水或人机评论区，已按视频整组丢弃并停止生成。请更换正文关键词后重试。`);
   }
   const rankedFreshSamples = selectVoiceReferenceSamples(freshSamples, targetPlatform);
-  await options.onProgress?.(`已精选 ${rankedFreshSamples.length} 条表达参考，生成时优先复用符合正文的原评`);
+  await options.onProgress?.(`已精选 ${rankedFreshSamples.length} 条表达参考`);
   const { queries, anchors: searchAnchors, eventTerms: searchEventTerms } = queryPlan;
   const quarantinedKeys = new Set(quarantine.quarantinedSources.map((source) => videoCommentSourceKey(source.platform, source.videoId)));
   const sourceStats = buildSourceStats(platformRows, quarantinedKeys);
@@ -336,7 +357,7 @@ export async function planEngagementResearchQueries(
 即使正文明显是商单、推广、新品宣传或广告口播，也要去找自然流下的真实用户/玩家讨论区（如实机测评、同类产品对比、情怀角色、真实使用痛点或吐槽视频），避开纯官方买量宣传片下的水军评论区。
 搜索词是寻找讨论来源的入口，不必包含正文的完整结论、全部品牌和所有参数。观众可能在一个普通上手视频下面讨论价格与实用性，不需要视频标题也照抄正文观点。评测、体验、对比等词在能明确视频类型时可以使用；不要为了凑关键词泛加后缀。若正文谈的是传闻或尚未证实的信息，不要当成已经发生的发布、实测或确定事实。
 采用有边界的宽召回：既考虑正文直接讨论的对象，也考虑能带来相关评论的同类产品、共同使用场景、消费取舍、圈内文化或相邻话题。不要求每条词都有正文主体或具体事件，但要能解释评论区与正文之间的自然联系。不要退到只有大行业、情绪或热梗的无限泛搜，也不要补造具体型号、事件或事实。选择哪些扩展方向、宽到什么程度由你根据内容判断，不设置固定比例。
-原评会优先直接复用于当前正文，请寻找内容语境相符的视频评论区。理解正文的核心问题与观众分歧，找到相关的讨论来源，不搜索完全不相干的热门内容。
+请寻找内容语境相符的视频评论区。理解正文的核心问题与观众分歧，找到相关的讨论来源，不搜索完全不相干的热门内容。
 用简短、可辨识的搜索短语。多个独立概念用空格分开，让它们有机会命中不同措辞的视频标题。名称依据材料，不猜具体型号。优先选择能带来不同相关评论来源的入口，合并大概率搜到相同视频的重复词。数量由你决定，最多 2 个，优先同一对象与同一讨论，不是目标数量。
 同时提炼 4 到 6 个 organicAngles（自然流观众刷到这条视频时最可能聊的点：玩梗点、吐槽点、现实痛点、情怀记忆点、轻度观望或质疑点，每条 6 到 18 字，只依据正文，不要写成广告卖点）。
 只输出 JSON：{"sources":[{"query":"搜索词","videoType":"预期找到哪类视频","discussion":"其评论区与正文的哪部分讨论有关"}],"queries":["按优先级排列的相同搜索词"],"anchors":["主题主体"],"eventTerms":["话题特征"],"organicAngles":["自然流切入点"]}。先写 sources 说明选择依据，再给 queries；anchors、eventTerms 和 organicAngles 可为空。
@@ -544,7 +565,8 @@ async function collectPlatformResearch(
   platform: Platform | undefined,
   excludedVideoIds: string[],
   signal?: AbortSignal,
-  onProgress?: ResearchProgress
+  onProgress?: ResearchProgress,
+  onDouyinReferences?: ResearchOptions["onDouyinReferences"]
 ) {
   const targetPlatform = platform || "douyin";
   const collectionBudget = createCommentCollectionBudget(COMMENT_COLLECTION_TARGET);
@@ -552,7 +574,7 @@ async function collectPlatformResearch(
   const results = await Promise.allSettled(buildPlatformResearchTasks("", targetPlatform).map(async (task) => {
     const searchScope = task.source === targetPlatform ? `正在搜索${formatSource(task.source)}` : `正在补充${formatSource(task.source)}参考`;
     await onProgress?.(`${searchScope}，先取 ${task.videoLimit} 个来源，语料不足继续补候选`);
-    return [await collectPlatformResearchRow({ ...task, queries }, excludedVideoIds, signal, collectionBudget, deadlineMs)];
+    return [await collectPlatformResearchRow({ ...task, queries }, excludedVideoIds, signal, collectionBudget, deadlineMs, onDouyinReferences)];
   }));
   throwIfAborted(signal);
   return results.flatMap((result) => {
@@ -566,19 +588,36 @@ async function collectPlatformResearchRow(
   excludedVideoIds: string[],
   signal?: AbortSignal,
   collectionBudget?: CommentCollectionBudget,
-  deadlineMs?: number
+  deadlineMs?: number,
+  onDouyinReferences?: ResearchOptions["onDouyinReferences"]
 ): Promise<PlatformResearchRow> {
   throwIfAborted(signal);
   const started = Date.now();
   try {
     const collectedAt = nowIso();
+    // 只提前交付完整来源中已通过隔离检查的样本，采集预算与最终统计仍按全量执行。
+    const earlySamples: HotCommentSample[] = [];
+    let delivered = false;
     const maxVideoAttempts = Math.min(task.videoLimit + 2, 8);
     const result = task.source === "bilibili"
       ? await getBilibiliRelatedTopicComments(task.queries, {
           videoLimit: task.videoLimit, maxVideoAttempts, collectionBudget, commentLimit: COLLECTION_COMMENT_LIMIT, replyLimit: 0, excludedVideoIds, signal, deadlineMs
         })
       : await getDouyinRelatedTopicComments(task.queries, {
-          videoLimit: task.videoLimit, maxVideoAttempts, collectionBudget, commentLimit: COLLECTION_COMMENT_LIMIT, excludedVideoIds, signal, deadlineMs
+          videoLimit: task.videoLimit, maxVideoAttempts, collectionBudget, commentLimit: COLLECTION_COMMENT_LIMIT, excludedVideoIds, signal, deadlineMs,
+          onSourceCollected(samples) {
+            if (!onDouyinReferences || delivered) return;
+            const group = samples.map(sample => ({
+              ...sample, platform: "douyin" as const, videoMetric: 0, query: task.queries.join(" / "), collectedAt
+            }));
+            earlySamples.push(...quarantineCommentSourcesLocally(group).trustedSamples);
+            if (new Set(earlySamples.map(sample => sample.videoId)).size < 2) return;
+            const references = selectVoiceReferenceSamples(earlySamples, "douyin").map(sample => sample.text);
+            if (references.length >= 28) {
+              delivered = true;
+              onDouyinReferences(references);
+            }
+          }
         });
     const videos = task.source === "bilibili"
       ? result.videos.map((video) => ({

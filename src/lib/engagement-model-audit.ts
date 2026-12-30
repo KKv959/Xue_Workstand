@@ -26,7 +26,6 @@ export async function auditedCommentModelCall(
       console.warn("评论模型审计日志落盘失败（已忽略，不影响主链路）：", auditError instanceof Error ? auditError.message : auditError);
     }
   };
-  await save();
   const started = Date.now();
   let result: Awaited<ReturnType<typeof chatCompleteStrict>>;
   try {
@@ -34,7 +33,6 @@ export async function auditedCommentModelCall(
       ...request,
       async onRetry(message) {
         record.retries.push({ at: nowIso(), message });
-        await save();
         await request.onRetry?.(message);
       }
     });

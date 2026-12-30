@@ -1,3 +1,4 @@
+import { mapWithConcurrency } from "./concurrency";
 import { Platform } from "./types";
 import { isAbortError, throwIfAborted } from "./utils";
 
@@ -52,43 +53,52 @@ export async function cleanTranscriptText(input: {
 
   try {
     const chunks = splitTranscriptChunks(localCleaned, TRANSCRIPT_CLEAN_CHUNK_SIZE);
-    const cleanedChunks: string[] = [];
     const usedModels = new Set<string>();
     const fallbackReasons = new Set<string>();
+    let abortReason = "";
 
-    for (const [index, chunk] of chunks.entries()) {
-      throwIfAborted(input.signal);
-      const result = await chatComplete([
-        {
-          role: "system",
-          content: CLEAN_TRANSCRIPT_SYSTEM_PROMPT
-        },
-        {
-          role: "user",
-          content: buildChunkPrompt({
-            platform: input.platform,
-            title: input.title,
-            chunk,
-            chunkIndex: index + 1,
-            chunkCount: chunks.length
-          })
+    const cleanedChunks = await mapWithConcurrency(
+      chunks.map((chunk, index) => ({ chunk, index })),
+      3,
+      async ({ chunk, index }) => {
+        throwIfAborted(input.signal);
+        const result = await chatComplete([
+          {
+            role: "system",
+            content: CLEAN_TRANSCRIPT_SYSTEM_PROMPT
+          },
+          {
+            role: "user",
+            content: buildChunkPrompt({
+              platform: input.platform,
+              title: input.title,
+              chunk,
+              chunkIndex: index + 1,
+              chunkCount: chunks.length
+            })
+          }
+        ], undefined, { policy: "transcript_clean", signal: input.signal });
+        throwIfAborted(input.signal);
+
+        usedModels.add(result.model);
+        if (result.fallbackReason) fallbackReasons.add(result.fallbackReason);
+        const cleanedChunk = finalizeModelOutput(result.text);
+        if (!result.ok || !cleanedChunk) {
+          abortReason = result.fallbackReason || "清洗模型未返回可用结果，已回退到本地规则清洗。";
+          return "";
         }
-      ], undefined, { policy: "transcript_clean", signal: input.signal });
-      throwIfAborted(input.signal);
+        return cleanedChunk;
+      },
+      { signal: input.signal }
+    );
 
-      usedModels.add(result.model);
-      if (result.fallbackReason) fallbackReasons.add(result.fallbackReason);
-      const cleanedChunk = finalizeModelOutput(result.text);
-      if (!result.ok || !cleanedChunk) {
-        return {
-          text: localCleaned,
-          usedModel: "local-cleaner",
-          fallback: true,
-          fallbackReason: result.fallbackReason || "清洗模型未返回可用结果，已回退到本地规则清洗。"
-        };
-      }
-
-      cleanedChunks.push(cleanedChunk);
+    if (abortReason || cleanedChunks.some((chunk) => !chunk)) {
+      return {
+        text: localCleaned,
+        usedModel: "local-cleaner",
+        fallback: true,
+        fallbackReason: abortReason || "清洗模型未返回可用结果，已回退到本地规则清洗。"
+      };
     }
 
     const cleanedText = finalizeTranscriptText(cleanedChunks.join("\n\n"));

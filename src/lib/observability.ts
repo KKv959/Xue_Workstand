@@ -15,12 +15,24 @@ const logger = globalObservability.__styleWorkbenchLogger || pino({
     paths: [
       "apiKey",
       "token",
+      "secret",
+      "password",
+      "cookie",
+      "proxyUrl",
       "authorization",
+      "x-api-key",
       "headers.authorization",
+      "headers.cookie",
+      "headers[\"x-api-key\"]",
       "*.apiKey",
       "*.token",
+      "*.secret",
+      "*.password",
+      "*.cookie",
+      "*.proxyUrl",
       "*.authorization",
-      "*.headers.authorization"
+      "*.headers.authorization",
+      "*.headers.cookie"
     ],
     censor: "[REDACTED]"
   }
@@ -132,10 +144,13 @@ function isTerminal(status: JobRecord["status"]) {
   return status === "completed" || status === "failed" || status === "cancelled" || status === "interrupted";
 }
 
-function summarizeError(error: string) {
-  return error
+export function sanitizeHostPaths(message: string) {
+  return message.replace(/(?:\/Users\/|\/home\/|\/var\/|\/private\/|[A-Z]:\\)[^\s"'`）)]+/g, "[path]");
+}
+
+export function summarizeError(error: string) {
+  return sanitizeHostPaths(error)
     .replace(/https?:\/\/\S+/gi, "[url]")
-    .replace(/(?:\/Users\/|[A-Z]:\\)[^\s]+/g, "[path]")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 240);

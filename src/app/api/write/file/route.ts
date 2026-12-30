@@ -3,6 +3,7 @@ import { readPdfSource } from "@/lib/pdf-source-import";
 import { readDocumentImages } from "@/lib/ai";
 import { NextResponse } from "next/server";
 import { apiError } from "@/lib/api-route";
+import { mapWithConcurrency } from "@/lib/concurrency";
 import type { WriterSourceFileImport } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -33,6 +34,10 @@ class WriterFileInputError extends Error {
 
 export async function POST(request: Request) {
   try {
+    const contentLength = Number(request.headers.get("content-length"));
+    if (Number.isFinite(contentLength) && contentLength > MAX_TOTAL_BYTES + 5 * 1024 * 1024) {
+      return NextResponse.json({ error: "本次导入文件总大小不能超过 40MB" }, { status: 413 });
+    }
     const formData = await request.formData();
     const files = formData.getAll("files").filter((item): item is File => item instanceof File);
     if (!files.length) throw new WriterFileInputError("请选择至少一个文件");
@@ -46,10 +51,12 @@ export async function POST(request: Request) {
     }
     if (totalBytes > MAX_TOTAL_BYTES) throw new WriterFileInputError("本次导入文件总大小不能超过 40MB");
 
-    const importedFiles: WriterSourceFileImport[] = [];
-    for (const file of files) {
-      importedFiles.push(await extractSourceFile(file, request.signal));
-    }
+    const importedFiles = await mapWithConcurrency(
+      files,
+      2,
+      (file) => extractSourceFile(file, request.signal),
+      { signal: request.signal, stopOnError: true }
+    );
     return NextResponse.json({ files: importedFiles });
   } catch (error) {
     return apiError(error, { fallbackMessage: "导入素材文件失败" });

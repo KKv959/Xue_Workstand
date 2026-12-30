@@ -1,4 +1,5 @@
 import { chatComplete } from "./ai";
+import { mapWithConcurrency } from "./concurrency";
 import { DOUYIN_RELATED_VIDEO_EXTRACT_JS } from "./opencli-douyin-scripts";
 import {
   asArray,
@@ -119,7 +120,7 @@ async function buildQueryPlan(input: Required<PublishCopyInput>, options: { sign
 
 用户补充关键词：${input.topicHint || "无"}
 原文案：
-${input.sourceText}`
+${clampText(input.sourceText, 12_000)}`
       }
     ],
     "medium",
@@ -161,6 +162,36 @@ ${input.sourceText}`
   };
 }
 
+const PUBLISH_REF_CACHE_TTL_MS = 5 * 60_000;
+const PUBLISH_REF_CACHE_MAX = 120;
+const globalPublishRefCache = globalThis as typeof globalThis & {
+  __publishCopyReferenceCache?: Map<string, { expiresAt: number; rows: PublishCopyReference[] }>;
+};
+const publishRefCache = globalPublishRefCache.__publishCopyReferenceCache ??= new Map();
+
+function getCachedPublishRefs(platform: Platform, query: string): PublishCopyReference[] | null {
+  const key = `${platform}:${query.trim().toLowerCase()}`;
+  const entry = publishRefCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    publishRefCache.delete(key);
+    return null;
+  }
+  return entry.rows;
+}
+
+function setCachedPublishRefs(platform: Platform, query: string, rows: PublishCopyReference[]) {
+  if (!rows.length) return;
+  const key = `${platform}:${query.trim().toLowerCase()}`;
+  publishRefCache.delete(key);
+  publishRefCache.set(key, { expiresAt: Date.now() + PUBLISH_REF_CACHE_TTL_MS, rows });
+  while (publishRefCache.size > PUBLISH_REF_CACHE_MAX) {
+    const oldest = publishRefCache.keys().next().value;
+    if (!oldest) break;
+    publishRefCache.delete(oldest);
+  }
+}
+
 async function collectPublishingReferences(
   platform: PublishCopyTargetPlatform,
   queries: string[],
@@ -170,28 +201,57 @@ async function collectPublishingReferences(
   const references: PublishCopyReference[] = [];
   const failedQueries: string[] = [];
 
-  for (const query of queries) {
-    throwIfAborted(options.signal);
-    for (const targetPlatform of platforms) {
-      try {
-        references.push(...(await searchPlatformReferences(targetPlatform, query, options)));
-      } catch (error) {
-        if (isAbortError(error)) throw error;
-        failedQueries.push(`${formatPlatformName(targetPlatform)}：${query}`);
+  const runBilibili = async () => {
+    if (!platforms.includes("bilibili")) return;
+    await mapWithConcurrency(queries, 2, async (query) => {
+      throwIfAborted(options.signal);
+      const cached = getCachedPublishRefs("bilibili", query);
+      if (cached) {
+        references.push(...cached);
+        return;
       }
+      try {
+        const rows = await searchBilibiliReferences(query, options);
+        setCachedPublishRefs("bilibili", query, rows);
+        references.push(...rows);
+      } catch (error) {
+        if (isAbortError(error, options.signal)) throw error;
+        failedQueries.push(`${formatPlatformName("bilibili")}：${query}`);
+      }
+    }, { signal: options.signal });
+  };
+
+  const runDouyin = async () => {
+    if (!platforms.includes("douyin")) return;
+    const missingQueries: string[] = [];
+    for (const query of queries) {
+      const cached = getCachedPublishRefs("douyin", query);
+      if (cached) references.push(...cached);
+      else missingQueries.push(query);
     }
-  }
+    if (!missingQueries.length) return;
+    // 多个抖音检索词共用单次共享浏览器租约，避免反复申请会话与固定 5 秒死等。
+    await withSharedOpenCliBrowserSession(async (workspace) => {
+      for (const query of missingQueries) {
+        throwIfAborted(options.signal);
+        try {
+          const rows = await searchDouyinReferencesInSession(workspace, query, options);
+          setCachedPublishRefs("douyin", query, rows);
+          references.push(...rows);
+        } catch (error) {
+          if (isAbortError(error, options.signal)) throw error;
+          failedQueries.push(`${formatPlatformName("douyin")}：${query}`);
+        }
+      }
+    }, { signal: options.signal });
+  };
+
+  await Promise.all([runBilibili(), runDouyin()]);
 
   return {
     references: dedupeReferences(references),
     failedQueries: uniqueStrings(failedQueries)
   };
-}
-
-function searchPlatformReferences(platform: Platform, query: string, options: { signal?: AbortSignal }) {
-  return platform === "bilibili"
-    ? searchBilibiliReferences(query, options)
-    : searchDouyinReferences(query, options);
 }
 
 async function searchBilibiliReferences(query: string, options: { signal?: AbortSignal }): Promise<PublishCopyReference[]> {
@@ -211,24 +271,34 @@ async function searchBilibiliReferences(query: string, options: { signal?: Abort
   return normalizeSearchRows(rows, "bilibili", query);
 }
 
-async function searchDouyinReferences(query: string, options: { signal?: AbortSignal }): Promise<PublishCopyReference[]> {
-  const searchUrl = `https://www.douyin.com/search/${encodeURIComponent(query)}?type=general`;
+const DOUYIN_SEARCH_READY_JS = `(async () => {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    if (document.querySelectorAll('a[href*="/video/"]').length >= 3) return true;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return true;
+})()`;
 
-  return withSharedOpenCliBrowserSession(async (workspace) => {
-    await runOpenCli(buildOpenCliBrowserArgs(workspace, "open", [searchUrl], { window: "background" }), {
-      timeout: 30_000,
-      signal: options.signal
-    });
-    await runOpenCli(buildOpenCliBrowserArgs(workspace, "wait", ["time", "5"]), {
-      timeout: 12_000,
-      signal: options.signal
-    }).catch(() => undefined);
-    const rows = asArray(parseJsonish(await runOpenCli(
-      buildOpenCliBrowserArgs(workspace, "eval", [DOUYIN_RELATED_VIDEO_EXTRACT_JS]),
-      { timeout: 24_000, signal: options.signal }
-    )));
-    return normalizeSearchRows(rows, "douyin", query);
-  }, { signal: options.signal });
+async function searchDouyinReferencesInSession(
+  workspace: string,
+  query: string,
+  options: { signal?: AbortSignal }
+): Promise<PublishCopyReference[]> {
+  const searchUrl = `https://www.douyin.com/search/${encodeURIComponent(query)}?type=general`;
+  await runOpenCli(buildOpenCliBrowserArgs(workspace, "open", [searchUrl], { window: "background" }), {
+    timeout: 30_000,
+    signal: options.signal
+  });
+  await runOpenCli(buildOpenCliBrowserArgs(workspace, "eval", [DOUYIN_SEARCH_READY_JS]), {
+    timeout: 12_000,
+    signal: options.signal
+  }).catch(() => undefined);
+  const rows = asArray(parseJsonish(await runOpenCli(
+    buildOpenCliBrowserArgs(workspace, "eval", [DOUYIN_RELATED_VIDEO_EXTRACT_JS]),
+    { timeout: 24_000, signal: options.signal }
+  )));
+  return normalizeSearchRows(rows, "douyin", query);
 }
 
 function normalizeSearchRows(rows: unknown[], platform: Platform, query: string) {
@@ -585,12 +655,40 @@ function normalizeStringList(value: unknown, limit: number) {
 
 function parseJsonObject(text: string): unknown {
   const trimmed = text.trim();
-  const jsonText = trimmed.match(/```json\s*([\s\S]*?)```/i)?.[1] || trimmed.match(/\{[\s\S]*\}/)?.[0] || trimmed;
-  try {
-    return JSON.parse(jsonText);
-  } catch {
-    return null;
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1];
+  const candidates = [fenced, extractBalancedJsonObject(trimmed), trimmed].filter((v): v is string => Boolean(v));
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      // try next candidate
+    }
   }
+  return null;
+}
+
+function extractBalancedJsonObject(text: string): string | null {
+  const start = text.indexOf("{");
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
 }
 
 function stripMarkup(value: string) {

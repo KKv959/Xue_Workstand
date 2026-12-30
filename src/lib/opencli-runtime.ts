@@ -382,12 +382,24 @@ export function wrapOpenCliError(error: unknown) {
 }
 
 function enqueueOpenCliBrowserOperation<T>(key: string, operation: () => Promise<T>, signal?: AbortSignal) {
+  if (signal?.aborted) return Promise.reject(createAbortError());
   const previous = browserOperationQueues.get(key) || Promise.resolve();
-  const current = previous.catch(() => undefined).then(async () => {
+  const waitPrevious = signal
+    ? new Promise<void>((resolve, reject) => {
+        const onAbort = () => reject(createAbortError());
+        signal.addEventListener("abort", onAbort, { once: true });
+        previous.catch(() => undefined).then(() => {
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        });
+      })
+    : previous.catch(() => undefined);
+  const current = waitPrevious.then(async () => {
     if (signal?.aborted) throw createAbortError();
     return operation();
   });
-  const settled = current.then(() => undefined, () => undefined);
+  // 只有真正轮到执行的槽位才需要串联进队列；提前取消的调用者不能破坏队列顺序。
+  const settled = previous.catch(() => undefined).then(() => current.then(() => undefined, () => undefined));
   browserOperationQueues.set(key, settled);
   void settled.finally(() => {
     if (browserOperationQueues.get(key) === settled) browserOperationQueues.delete(key);

@@ -34,6 +34,9 @@ export function createFileStatCache<T>(maxEntries = 2000): FileStatCache<T> {
         && cached.ctimeMs === stat.ctimeMs
         && cached.size === stat.size
       ) {
+        // Refresh key recency so eviction follows LRU rather than FIFO.
+        entries.delete(target);
+        entries.set(target, cached);
         return cached.value;
       }
 

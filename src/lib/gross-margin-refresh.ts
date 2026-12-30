@@ -310,61 +310,82 @@ export async function refreshGrossMarginMonitorRecords(recordIds?: string[], opt
       bilibiliCount: records.filter((record) => record.platform === "bilibili").length
     });
     const douyinRecords = records.filter((record) => record.platform === "douyin");
-    let douyinBatchAccessError: string | null = null;
-    const douyinResults = douyinRecords.length
-      ? await timeMonitorOperation(
-          logger.onTiming,
-          "douyin.batch.fetch-total",
-          () => getDouyinVideoStatsBatchByUrl(douyinRecords.map((record) => record.videoUrl), {
-            onTiming: logger.onTiming,
-            timingMeta: { platform: "douyin", mode: "batch", count: douyinRecords.length },
-            signal: options.signal
-          }),
-          { count: douyinRecords.length }
-        ).catch((error) => {
-          throwIfAborted(options.signal);
-          const accessError = getDouyinAccessError(error);
-          if (accessError) douyinBatchAccessError = accessError;
-          return [];
-        })
-      : [];
-    const douyinFetchedById = new Map(
-      douyinRecords.flatMap((record, index) => {
-        const result = douyinResults[index];
-        return result ? [[record.id, result] as const] : [];
-      })
-    );
-
+    const bilibiliRecords = records.filter((record) => record.platform === "bilibili");
     const concurrency = monitorRefreshConcurrency();
     let completed = 0;
     let progressChain: Promise<void> = Promise.resolve();
-    refreshed = await timeMonitorOperation(
-      logger.onTiming,
-      "monitor.records.process",
-      () => mapWithConcurrency(records, concurrency, async (record) => {
+    const reportProgress = (refreshedRecord: GrossMarginMonitorRecord) => {
+      const next = progressChain.then(async () => {
+        completed += 1;
+        await options.onProgress?.({
+          completed,
+          total: records.length,
+          record: refreshedRecord
+        });
+      });
+      progressChain = next.catch(() => undefined);
+      return next;
+    };
+
+    const refreshedById = new Map<string, GrossMarginMonitorRecord>();
+    const runBilibili = async () => {
+      if (!bilibiliRecords.length) return;
+      await mapWithConcurrency(bilibiliRecords, concurrency, async (record) => {
+        throwIfAborted(options.signal);
+        const refreshedRecord = await refreshMonitorRecordSnapshot(record, logger.onTiming, options.signal);
+        refreshedById.set(record.id, refreshedRecord);
+        await reportProgress(refreshedRecord);
+      });
+    };
+
+    const runDouyin = async () => {
+      if (!douyinRecords.length) return;
+      let douyinBatchAccessError: string | null = null;
+      const douyinResults = await timeMonitorOperation(
+        logger.onTiming,
+        "douyin.batch.fetch-total",
+        () => getDouyinVideoStatsBatchByUrl(douyinRecords.map((record) => record.videoUrl), {
+          onTiming: logger.onTiming,
+          timingMeta: { platform: "douyin", mode: "batch", count: douyinRecords.length },
+          signal: options.signal
+        }),
+        { count: douyinRecords.length }
+      ).catch((error) => {
+        throwIfAborted(options.signal);
+        const accessError = getDouyinAccessError(error);
+        if (accessError) douyinBatchAccessError = accessError;
+        return [];
+      });
+      const douyinFetchedById = new Map(
+        douyinRecords.flatMap((record, index) => {
+          const result = douyinResults[index];
+          return result ? [[record.id, result] as const] : [];
+        })
+      );
+      await mapWithConcurrency(douyinRecords, concurrency, async (record) => {
         throwIfAborted(options.signal);
         const fetched = douyinFetchedById.get(record.id);
         let refreshedRecord: GrossMarginMonitorRecord;
         if (fetched) {
           refreshedRecord = await saveRefreshedMonitorRecord(record, fetched, logger.onTiming);
-        } else if (record.platform === "douyin" && douyinBatchAccessError) {
+        } else if (douyinBatchAccessError) {
           refreshedRecord = await saveFailedMonitorRecord(record, new Error(douyinBatchAccessError), logger.onTiming);
         } else {
           refreshedRecord = await refreshMonitorRecordSnapshot(record, logger.onTiming, options.signal);
         }
-        progressChain = progressChain.then(async () => {
-          completed += 1;
-          await options.onProgress?.({
-            completed,
-            total: records.length,
-            record: refreshedRecord
-          });
-        });
-        await progressChain;
-        return refreshedRecord;
-      }),
+        refreshedById.set(record.id, refreshedRecord);
+        await reportProgress(refreshedRecord);
+      });
+    };
+
+    // B站公开 HTTP 抓取与抖音共享会话批量抓取互不阻塞，并行启动。
+    await timeMonitorOperation(
+      logger.onTiming,
+      "monitor.records.process",
+      () => Promise.all([runBilibili(), runDouyin()]),
       { recordCount: records.length, concurrency }
     );
+    refreshed = records.map((record) => refreshedById.get(record.id) || record);
     return refreshed;
   } catch (error) {
     status = "failed";

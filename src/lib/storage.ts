@@ -105,6 +105,13 @@ const globalStorage = globalThis as typeof globalThis & {
   __styleWorkbenchEnsuredRoots?: Map<string, Promise<void>>;
   __styleWorkbenchEngagementSummaryCache?: FileStatCache<EngagementSummaryBase>;
   __styleWorkbenchDraftSummaryCache?: FileStatCache<DraftSummary>;
+  __styleWorkbenchVideoFileCache?: FileStatCache<Video>;
+  __styleWorkbenchTranscriptTextCache?: FileStatCache<string>;
+  __styleWorkbenchAccountFileCache?: FileStatCache<Account>;
+  __styleWorkbenchStyleMetaFileCache?: FileStatCache<AccountStyleMeta>;
+  __styleWorkbenchDraftPathCache?: Map<string, string>;
+  __styleWorkbenchEngagementCacheLastGcAt?: Map<string, number>;
+  __styleWorkbenchEngagementIdentityLookupCache?: { expiresAt: number; root: string; value: EngagementIdentityLookup };
 };
 const draftAssetQueues = globalStorage.__styleWorkbenchDraftAssetQueues ||= new Map<string, Promise<unknown>>();
 const engagementRecordQueues = globalStorage.__styleWorkbenchEngagementRecordQueues ||= new Map<string, Promise<unknown>>();
@@ -114,6 +121,21 @@ const videoMutationQueues = globalStorage.__styleWorkbenchVideoMutationQueues ||
 const ensuredLibraryRoots = globalStorage.__styleWorkbenchEnsuredRoots ||= new Map<string, Promise<void>>();
 const engagementSummaryCache = globalStorage.__styleWorkbenchEngagementSummaryCache ||= createFileStatCache<EngagementSummaryBase>(2000);
 const draftSummaryCache = globalStorage.__styleWorkbenchDraftSummaryCache ||= createFileStatCache<DraftSummary>(4000);
+const videoFileCache = globalStorage.__styleWorkbenchVideoFileCache ||= createFileStatCache<Video>(6000);
+const transcriptTextCache = globalStorage.__styleWorkbenchTranscriptTextCache ||= createFileStatCache<string>(3000);
+const accountFileCache = globalStorage.__styleWorkbenchAccountFileCache ||= createFileStatCache<Account>(1000);
+const styleMetaFileCache = globalStorage.__styleWorkbenchStyleMetaFileCache ||= createFileStatCache<AccountStyleMeta>(1000);
+const draftPathCache = globalStorage.__styleWorkbenchDraftPathCache ||= new Map<string, string>();
+const engagementCacheLastGcAt = globalStorage.__styleWorkbenchEngagementCacheLastGcAt ||= new Map<string, number>();
+
+function rememberDraftPath(draftId: string, filePath: string) {
+  draftPathCache.delete(draftId);
+  draftPathCache.set(draftId, filePath);
+  if (draftPathCache.size > 4000) {
+    const oldest = draftPathCache.keys().next().value;
+    if (oldest) draftPathCache.delete(oldest);
+  }
+}
 
 type DetailReadOptions = {
   includeStyle?: boolean;
@@ -535,7 +557,10 @@ export async function deleteAccounts(accountIds: string[]) {
 
   if (!deleted.length) return { deleted };
   const deletedSet = new Set(deleted);
-  const transaction = await runRecoverableLibraryMutation({
+  const identityLockKeys = deleted
+    .flatMap((id) => [`account:${id}`, `style:${id}`])
+    .sort();
+  const transaction = await withMultipleLocks(identityMutationQueues, identityLockKeys, () => runRecoverableLibraryMutation({
     kind: "delete-accounts",
     resolveTargets: async () => ({
       targets,
@@ -546,7 +571,7 @@ export async function deleteAccounts(accountIds: string[]) {
       await updateAllDraftStyleRefs((styleRefs) => removeDeletedAccountsFromStyleRefs(styleRefs, deletedSet));
       return deleted;
     }
-  });
+  }));
 
   return { deleted: transaction.result, trashOperationId: transaction.operation.id };
 }
@@ -631,6 +656,7 @@ export async function readEngagementCache<T>(kind: EngagementCacheKind, cacheKey
 }
 
 const ENGAGEMENT_CACHE_GC_INTERVAL_MS = 5 * 60 * 1000;
+const ENGAGEMENT_CACHE_ACTIVE_PROTECT_MS = 30 * 60 * 1000;
 const ENGAGEMENT_CACHE_MAX_FILES: Record<EngagementCacheKind, number> = {
   "model-calls": 100,
   pipeline: 80,
@@ -640,14 +666,65 @@ const ENGAGEMENT_CACHE_MAX_FILES: Record<EngagementCacheKind, number> = {
   samples: 120,
   prefilter: 120
 };
-const engagementCacheLastGcAt = new Map<EngagementCacheKind, number>();
+const ENGAGEMENT_CACHE_MAX_BYTES: Record<EngagementCacheKind, number> = {
+  "model-calls": 12 * 1024 * 1024,
+  pipeline: 30 * 1024 * 1024,
+  research: 48 * 1024 * 1024,
+  source: 10 * 1024 * 1024,
+  brief: 8 * 1024 * 1024,
+  samples: 10 * 1024 * 1024,
+  prefilter: 8 * 1024 * 1024
+};
+
+async function pruneDirectoryByCountAndBytes(
+  dir: string,
+  suffix: string,
+  maxFiles: number,
+  maxBytes: number,
+  protectRecentMs = 0
+) {
+  const files = (await readDirNamesIfExists(dir)).filter((file) => file.endsWith(suffix));
+  if (!files.length) return;
+  const now = Date.now();
+  const stats = await mapWithConcurrency(files, 12, async (file) => {
+    const target = path.join(dir, file);
+    const stat = await fs.stat(target).catch(() => null);
+    return { target, mtimeMs: stat?.mtimeMs ?? 0, size: stat?.size ?? 0 };
+  });
+  stats.sort((left, right) => right.mtimeMs - left.mtimeMs);
+  let retainedCount = 0;
+  let retainedBytes = 0;
+  const removable: string[] = [];
+  for (const entry of stats) {
+    const isProtected = protectRecentMs > 0 && now - entry.mtimeMs < protectRecentMs;
+    const withinCount = retainedCount < maxFiles;
+    const withinBytes = retainedBytes + entry.size <= maxBytes || retainedCount === 0;
+    if (isProtected || (withinCount && withinBytes)) {
+      retainedCount += 1;
+      retainedBytes += entry.size;
+    } else {
+      removable.push(entry.target);
+    }
+  }
+  if (!removable.length) return;
+  await mapWithConcurrency(removable, 8, async (target) => {
+    await fs.rm(target, { force: true }).catch(() => undefined);
+  });
+}
 
 async function maybePruneEngagementCache(kind: EngagementCacheKind) {
   const now = Date.now();
   if (now - (engagementCacheLastGcAt.get(kind) || 0) < ENGAGEMENT_CACHE_GC_INTERVAL_MS) return;
   engagementCacheLastGcAt.set(kind, now);
   const dir = path.dirname(engagementCacheJsonPath(kind, "placeholder"));
-  await pruneOldestHistoryFiles(dir, ".json", ENGAGEMENT_CACHE_MAX_FILES[kind]);
+  const protectMs = kind === "pipeline" || kind === "research" ? ENGAGEMENT_CACHE_ACTIVE_PROTECT_MS : 0;
+  await pruneDirectoryByCountAndBytes(dir, ".json", ENGAGEMENT_CACHE_MAX_FILES[kind], ENGAGEMENT_CACHE_MAX_BYTES[kind], protectMs);
+  // 同步温和清理不在枚举里的 style 缓存目录
+  const styleDir = path.join(engagementPath(), ".cache", "style");
+  if (now - (engagementCacheLastGcAt.get("style") || 0) >= ENGAGEMENT_CACHE_GC_INTERVAL_MS) {
+    engagementCacheLastGcAt.set("style", now);
+    await pruneDirectoryByCountAndBytes(styleDir, ".json", 40, 10 * 1024 * 1024);
+  }
 }
 
 export async function writeEngagementCache(kind: EngagementCacheKind, cacheKey: string, value: unknown) {
@@ -690,12 +767,26 @@ export async function getEngagementRecords() {
   return records.sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
 }
 
+const ENGAGEMENT_IDENTITY_LOOKUP_TTL_MS = 5_000;
+
 async function loadEngagementIdentityLookup() {
+  const root = libraryRoot();
+  const now = Date.now();
+  const cached = globalStorage.__styleWorkbenchEngagementIdentityLookupCache;
+  if (cached && cached.root === root && cached.expiresAt > now) {
+    return cached.value;
+  }
   const [monitorRecords, projectOrders] = await Promise.all([
     getGrossMarginMonitorRecords().catch(() => []),
     getAllCachedGrossMarginProjectOrders().catch(() => [])
   ]);
-  return createEngagementIdentityLookup(monitorRecords, projectOrders);
+  const value = createEngagementIdentityLookup(monitorRecords, projectOrders);
+  globalStorage.__styleWorkbenchEngagementIdentityLookupCache = {
+    root,
+    expiresAt: now + ENGAGEMENT_IDENTITY_LOOKUP_TTL_MS,
+    value
+  };
+  return value;
 }
 
 export async function enrichEngagementRecordIdentity(record: EngagementRecord): Promise<EngagementRecord> {
@@ -1298,13 +1389,15 @@ export async function readAccountStyleMeta(platform: Platform, accountId: string
 
 export async function saveAccountStyleMeta(platform: Platform, accountId: string, meta: Omit<AccountStyleMeta, "updatedAt">) {
   const account = await resolveAccount(platform, accountId);
-  await ensureAccountDirs(account.platform, account.slug);
-  const next: AccountStyleMeta = {
-    ...meta,
-    updatedAt: nowIso()
-  };
-  await writeJson(styleMetaPath(account.platform, account.slug), next);
-  return next;
+  return withIdentityMutationLock(`style:${account.id}`, async () => {
+    await ensureAccountDirs(account.platform, account.slug);
+    const next: AccountStyleMeta = {
+      ...meta,
+      updatedAt: nowIso()
+    };
+    await writeJson(styleMetaPath(account.platform, account.slug), next);
+    return next;
+  });
 }
 
 export async function readAccountStyleSampleAnalysis(platform: Platform, accountId: string, videoId: string) {
@@ -1342,7 +1435,9 @@ export async function saveDraft(input: DraftInput) {
       updatedAt: now
     };
 
-    await writeJson(path.join(projectDraftsPath(project.slug), `${draft.id}.json`), draft);
+    const target = path.join(projectDraftsPath(project.slug), `${draft.id}.json`);
+    await writeJson(target, draft);
+    rememberDraftPath(draft.id, target);
     return draft;
   }
 
@@ -1357,19 +1452,53 @@ export async function saveDraft(input: DraftInput) {
     updatedAt: now
   };
 
-  await writeJson(path.join(draftsPath(account.platform, account.slug), `${draft.id}.json`), draft);
+  const target = path.join(draftsPath(account.platform, account.slug), `${draft.id}.json`);
+  await writeJson(target, draft);
+  rememberDraftPath(draft.id, target);
   return draft;
+}
+
+export async function readDraftByLocation(
+  location: Pick<DraftSummary, "id" | "targetType"> & {
+    platform?: Platform;
+    accountId?: string;
+    projectId?: string;
+  }
+) {
+  await ensureLibrary();
+  const normalizedDraftId = normalizeDraftId(location.id);
+  let target: string | null = null;
+  if (location.targetType === "project" && location.projectId) {
+    target = path.join(projectDraftsPath(normalizeProjectSlug(location.projectId)), `${normalizedDraftId}.json`);
+  } else if (location.targetType !== "project" && location.platform && location.accountId) {
+    target = path.join(draftsPath(location.platform, normalizeAccountSlug(location.accountId)), `${normalizedDraftId}.json`);
+  }
+  if (target) {
+    const draft = await readJson<Draft>(target);
+    if (draft) {
+      rememberDraftPath(normalizedDraftId, target);
+      return { draft, file: target };
+    }
+  }
+  return resolveDraft(normalizedDraftId);
 }
 
 export async function resolveDraft(draftId: string) {
   await ensureLibrary();
   const normalizedDraftId = normalizeDraftId(draftId);
+  const cachedFile = draftPathCache.get(normalizedDraftId);
+  if (cachedFile && cachedFile.startsWith(`${libraryRoot()}${path.sep}`)) {
+    const cachedDraft = await readJson<Draft>(cachedFile);
+    if (cachedDraft) return { draft: cachedDraft, file: cachedFile };
+    draftPathCache.delete(normalizedDraftId);
+  }
   const [accountDraft, projectDraft] = await Promise.all([
     findAccountDraft(normalizedDraftId),
     findProjectDraft(normalizedDraftId)
   ]);
   const result = accountDraft || projectDraft;
   if (!result) throw new Error(`找不到草稿：${normalizedDraftId}`);
+  rememberDraftPath(normalizedDraftId, result.file);
   return result;
 }
 
@@ -1504,51 +1633,49 @@ export async function getAccountDetail(
   const account = await resolveAccount(platform, accountIdOrSlug);
   await ensureAccountDirs(account.platform, account.slug);
 
+  const videoDir = videosPath(account.platform, account.slug);
   const [videoFiles, draftFiles, style] = await Promise.all([
-    readDirNamesIfExists(videosPath(account.platform, account.slug)),
+    readDirNamesIfExists(videoDir),
     readDirNamesIfExists(draftsPath(account.platform, account.slug)),
     options.includeStyle
       ? readTextOrDefaultIfMissing(stylePath(account.platform, account.slug), DEFAULT_STYLE)
       : Promise.resolve<string | undefined>(undefined)
   ]);
 
+  const videoTargets = videoFiles.filter((file) => file.endsWith(".json")).map((file) => path.join(videoDir, file));
+  videoFileCache.pruneWithin(`${videoDir}${path.sep}`, new Set(videoTargets));
   const videos = (
     await mapWithConcurrency(
-      videoFiles.filter((file) => file.endsWith(".json")),
-      12,
-      (file) => readJson<Video>(path.join(videosPath(account.platform, account.slug), file))
+      videoTargets,
+      16,
+      (target) => videoFileCache.read(target, () => readJson<Video>(target))
     )
   )
     .filter(Boolean)
     .sort((a, b) => b!.hotScore - a!.hotScore) as Video[];
 
-  const drafts = (
-    await mapWithConcurrency(
-      draftFiles.filter((file) => file.endsWith(".json")),
-      12,
-      (file) => readJson<Draft>(path.join(draftsPath(account.platform, account.slug), file))
-    )
-  )
-    .filter(Boolean)
-    .sort((a, b) => +new Date(b!.createdAt) - +new Date(a!.createdAt)) as Draft[];
+  // 账号详情页与资料库首屏不展示草稿全文（写作历史统一走 /api/drafts 摘要接口），
+  // 仅统计数量可避免单账号最高数 MB 的草稿正文拖慢 Cloudflare 链路。
+  const draftCount = draftFiles.filter((file) => file.endsWith(".json")).length;
 
   return {
     ...account,
     ...(style !== undefined ? { style } : {}),
     videos: videos.map(stripVideoRaw),
-    drafts,
+    drafts: [],
     videoCount: videos.length,
     transcriptCount: videos.filter(videoHasTranscript).length,
-    draftCount: drafts.length
+    draftCount
   };
 }
 
 async function getAccountListItem(account: Account): Promise<AccountListItem> {
+  const styleMetaTarget = styleMetaPath(account.platform, account.slug);
   const [videoFiles, transcriptFiles, draftFiles, styleMeta, styleText, styleStat] = await Promise.all([
     readDirNamesIfExists(videosPath(account.platform, account.slug)),
     readDirNamesIfExists(transcriptsPath(account.platform, account.slug)),
     readDirNamesIfExists(draftsPath(account.platform, account.slug)),
-    readJson<AccountStyleMeta>(styleMetaPath(account.platform, account.slug)),
+    styleMetaFileCache.read(styleMetaTarget, () => readJson<AccountStyleMeta>(styleMetaTarget)),
     readTextOrDefaultIfMissing(stylePath(account.platform, account.slug), DEFAULT_STYLE),
     statIfExists(stylePath(account.platform, account.slug))
   ]);
@@ -1619,7 +1746,10 @@ async function getAllAccountListItems() {
         return Promise.all(
           entries
             .filter((entry) => entry.isDirectory())
-            .map((entry) => readJson<Account>(accountJsonPath(platform, entry.name)))
+            .map((entry) => {
+              const target = accountJsonPath(platform, entry.name);
+              return accountFileCache.read(target, () => readJson<Account>(target));
+            })
         );
       })
     )
@@ -2055,12 +2185,15 @@ function contentTypeFromExtension(file: string) {
 
 export async function getTopTranscriptSamples(platform: Platform, accountId: string, maxSamples: number | "all" = 8) {
   const account = await resolveAccount(platform, accountId);
-  const videoFiles = await readDirNamesIfExists(videosPath(account.platform, account.slug));
+  const videoDir = videosPath(account.platform, account.slug);
+  const videoFiles = await readDirNamesIfExists(videoDir);
+  const videoTargets = videoFiles.filter((file) => file.endsWith(".json")).map((file) => path.join(videoDir, file));
+  videoFileCache.pruneWithin(`${videoDir}${path.sep}`, new Set(videoTargets));
   const videos = (
     await mapWithConcurrency(
-      videoFiles.filter((file) => file.endsWith(".json")),
-      12,
-      (file) => readJson<Video>(path.join(videosPath(account.platform, account.slug), file))
+      videoTargets,
+      16,
+      (target) => videoFileCache.read(target, () => readJson<Video>(target))
     )
   )
     .filter(Boolean)
@@ -2069,17 +2202,17 @@ export async function getTopTranscriptSamples(platform: Platform, accountId: str
   const selected = maxSamples === "all" ? completed : completed.slice(0, maxSamples);
   const dir = transcriptsPath(account.platform, account.slug);
 
-  const samples = await mapWithConcurrency(selected, 12, async (video) => {
+  const samples = await mapWithConcurrency(selected, 16, async (video) => {
     const normalizedVideoId = normalizeVideoId(video.id);
     const target = path.join(dir, `${normalizedVideoId}.txt`);
-    let transcript = "";
-    try {
-      transcript = await fs.readFile(target, "utf8");
-    } catch (error) {
-      if (!isFsErrorCode(error, "ENOENT")) {
+    const transcript = (await transcriptTextCache.read(target, async () => {
+      try {
+        return await fs.readFile(target, "utf8");
+      } catch (error) {
+        if (isFsErrorCode(error, "ENOENT")) return null;
         throw new Error(`读取转写稿失败：${target}，${error instanceof Error ? error.message : "文件系统异常"}`);
       }
-    }
+    })) || "";
     return { video, transcript };
   });
 

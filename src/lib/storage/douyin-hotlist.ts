@@ -243,7 +243,7 @@ export async function findDouyinHotlistAccountByUid(platform: Platform, uid: str
   if (!normalizedUid) return null;
 
   for (const slug of await readDouyinHotlistAccountSlugs()) {
-    const account = await readHotlistRecord<Account>(hotlistAccountJsonPath(slug), "account");
+    const account = await readHotlistAccountCached(hotlistAccountJsonPath(slug));
     if (account?.platform === platform && account.uid === normalizedUid) return account;
   }
 
@@ -251,6 +251,7 @@ export async function findDouyinHotlistAccountByUid(platform: Platform, uid: str
 }
 
 export async function upsertDouyinHotlistAccount(input: {
+  slug?: string;
   platform: Platform;
   name: string;
   uid: string;
@@ -259,7 +260,14 @@ export async function upsertDouyinHotlistAccount(input: {
   lastCollectedAt?: string;
 }) {
   await ensureDouyinHotlistDirs();
-  const existing = await findDouyinHotlistAccountByUid(input.platform, input.uid);
+  // 已知 slug 时直接定点读取，避免刷新保存阶段对所有账号做 O(M^2) 全盘扫描。
+  const knownSlug = input.slug ? normalizeDouyinHotlistAccountSlug(input.slug) : "";
+  const existingBySlug = knownSlug
+    ? await readHotlistAccountCached(hotlistAccountJsonPath(knownSlug))
+    : null;
+  const existing = (existingBySlug && existingBySlug.platform === input.platform && existingBySlug.uid === input.uid)
+    ? existingBySlug
+    : await findDouyinHotlistAccountByUid(input.platform, input.uid);
   const now = nowIso();
   const slug = existing?.slug ? normalizeDouyinHotlistAccountSlug(existing.slug) : createHotlistSlug(input.platform, input.name || input.uid, input.uid);
   await ensureDouyinHotlistAccountDirs(slug);
@@ -399,12 +407,42 @@ export async function saveDouyinHotlistVideos(account: Account, incoming: Video[
     });
 
     hotlistVideoCache.delete(hotlistVideosPath(account.slug));
+    void pruneExpiredHotlistVideos(account.slug).catch(() => undefined);
     return {
       videos: saved.sort((left, right) => right.hotScore - left.hotScore),
       changedCount,
       observedCount: incoming.length
     };
   });
+}
+
+const HOTLIST_VIDEO_RETENTION_MS = 45 * 24 * 60 * 60 * 1000;
+const HOTLIST_VIDEO_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+const globalHotlistPrune = globalThis as typeof globalThis & {
+  __hotlistVideoLastPruneAt?: Map<string, number>;
+};
+const hotlistVideoLastPruneAt = globalHotlistPrune.__hotlistVideoLastPruneAt ??= new Map();
+
+async function pruneExpiredHotlistVideos(slug: string) {
+  const now = Date.now();
+  if (now - (hotlistVideoLastPruneAt.get(slug) || 0) < HOTLIST_VIDEO_PRUNE_INTERVAL_MS) return;
+  hotlistVideoLastPruneAt.set(slug, now);
+
+  const dir = hotlistVideosPath(slug);
+  const files = (await fs.readdir(dir).catch(() => [])).filter((file) => file.endsWith(".json"));
+  if (files.length <= 120) return;
+
+  await mapWithConcurrency(files, 8, async (file) => {
+    const target = path.join(dir, file);
+    const stat = await fs.stat(target).catch(() => null);
+    if (!stat || now - stat.mtimeMs < HOTLIST_VIDEO_RETENTION_MS) return;
+    const video = await readHotlistRecord<Video>(target, "video").catch(() => null);
+    if (!video || video.transcriptPath || video.transcriptStatus === "completed") return;
+    const publishedMs = video.publishedAt ? Date.parse(video.publishedAt) : 0;
+    if (publishedMs && now - publishedMs < HOTLIST_VIDEO_RETENTION_MS) return;
+    await fs.rm(target, { force: true }).catch(() => undefined);
+  });
+  hotlistVideoCache.delete(dir);
 }
 
 async function readDouyinHotlistAccountSlugs() {

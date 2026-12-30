@@ -87,7 +87,6 @@ const DEFAULT_DOUYIN_HOTLIST_WINDOW_DAYS = 3;
 const DEFAULT_DOUYIN_HOTLIST_WINDOW = "3d";
 const douyinHotlistCache = createKeyedCache<DouyinHotlistResponse>({ ttlMs: 60_000 });
 const douyinHotlistRefreshLogsCache = createSingletonCache<DouyinHotlistRefreshLogResponse>({ ttlMs: 30_000 });
-const trendRadarNativeStatusCache = createSingletonCache<import("./trendradar-native-types").TrendRadarNativeStatus>({ ttlMs: 60_000 });
 
 type DraftSaveInput = Omit<AccountDraftInput, "assets"> | Omit<ProjectDraftInput, "assets">;
 
@@ -634,6 +633,20 @@ export function resolveGrossMarginVideoAccount(videoUrl: string, options: { sign
   });
 }
 
+export function refreshGrossMarginMaintenanceStandards(options: { signal?: AbortSignal } = {}) {
+  return requestJson<{
+    source: import("./types").GrossMarginMaintenanceStandardSource;
+    library: GrossMarginLibrary;
+  }>("/api/gross-margin", {
+    method: "POST",
+    body: JSON.stringify({ action: "refreshMaintenanceStandards" }),
+    signal: options.signal
+  }).then((result) => {
+    rememberGrossMarginLibrary(result.library);
+    return result;
+  });
+}
+
 export function saveGrossMarginMonitorRecord(input: {
   platform: GrossMarginPriceTable["platform"];
   accountName: string;
@@ -919,10 +932,6 @@ export function refreshDouyinHotlist(input: {
 
 export function getNewsNowStatus(signal?: AbortSignal) {
   return requestJson<import("./newsnow").NewsNowStatus>("/api/hotspots/newsnow", { signal, cache: "no-store" });
-}
-
-export function invalidateHotspotRadarCache() {
-  trendRadarNativeStatusCache.invalidate();
 }
 
 export function deleteAccounts(accountIds: string[]) {
@@ -1541,33 +1550,6 @@ export async function exportEngagementRecord(recordId: string) {
   return { fileName };
 }
 
-export function generateDraftEngagement(input: {
-  draftId: string;
-  commentCount: number;
-  danmakuCount: number;
-}) {
-  return requestJson<{
-    draft: Draft;
-    comments?: Draft["assets"] extends infer Assets
-      ? Assets extends { comments?: infer Comments }
-        ? Comments
-        : never
-      : never;
-    danmaku?: Draft["assets"] extends infer Assets
-      ? Assets extends { danmaku?: infer Danmaku }
-        ? Danmaku
-        : never
-      : never;
-    supportsDanmaku: boolean;
-  }>("/api/draft-assets/engagement", {
-    method: "POST",
-    body: JSON.stringify(input)
-  }).then((result) => {
-    rememberDrafts([result.draft]);
-    return result;
-  });
-}
-
 export function generateEngagement(input: EngagementGenerationRequest) {
   return requestJson<{
     draft?: Draft;
@@ -1582,11 +1564,6 @@ export function generateEngagement(input: EngagementGenerationRequest) {
     rememberEngagementRecords([result.record]);
     return result;
   });
-}
-
-export function draftAssetFileUrl(draftId: string, path: string) {
-  const params = new URLSearchParams({ draftId, path });
-  return `/api/draft-assets/file?${params.toString()}`;
 }
 
 export function publishFeishuDocument(input: { title: string; content: string }) {
@@ -1816,19 +1793,4 @@ export async function deleteImageGenerationRecords(input: { action: "delete"; id
   const result = await requestJson<import("./image-generation-types").ImageRecordDeleteResult>("/api/images", { method: "DELETE", body: JSON.stringify(input) });
   invalidateImageRecordsCache();
   return result;
-}
-
-export function getCachedTrendRadarNativeStatus() {
-  return trendRadarNativeStatusCache.peek();
-}
-
-export function seedTrendRadarNativeStatus(status: import("./trendradar-native-types").TrendRadarNativeStatus | null | undefined) {
-  trendRadarNativeStatusCache.seed(status);
-}
-
-export function getTrendRadarNativeStatus(signal?: AbortSignal, options: { force?: boolean } = {}) {
-  return trendRadarNativeStatusCache.load(
-    () => requestJson<import("./trendradar-native-types").TrendRadarNativeStatus>("/api/hotspots/native", { signal, cache: "no-store" }),
-    { signal, force: options.force }
-  );
 }

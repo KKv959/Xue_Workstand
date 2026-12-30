@@ -4,6 +4,7 @@ import { Readable } from "stream";
 import { z } from "zod";
 import { apiError, parseJsonBody } from "@/lib/api-route";
 import { createUrlPreprocessor } from "@/lib/platform-links";
+import { assertPublicHttpUrl } from "@/lib/public-http-url";
 import { prepareLinkSourceDownload, type LinkSourceDownloadAsset } from "@/lib/transcription";
 
 export const runtime = "nodejs";
@@ -22,20 +23,28 @@ const schema = z.object({
 });
 
 export async function POST(request: Request) {
+  let asset: LinkSourceDownloadAsset | null = null;
   try {
     const input = await parseJsonBody(request, schema);
-    const asset = await prepareLinkSourceDownload(input, { signal: request.signal });
+    asset = await prepareLinkSourceDownload(input, { signal: request.signal });
 
     if (asset.remoteUrl) {
       return await proxyRemoteAsset(asset, request.signal);
     }
 
     if (asset.filePath) {
-      return await streamLocalAsset(asset);
+      const response = await streamLocalAsset(asset);
+      asset = null;
+      return response;
     }
 
     throw new Error("没有生成可下载文件。");
   } catch (error) {
+    if (asset?.cleanupTargets?.length) {
+      await cleanupDownloadAsset(asset.cleanupTargets);
+    } else if (asset?.filePath) {
+      await cleanupDownloadAsset([asset.filePath]);
+    }
     return apiError(error, {
       fallbackMessage: "下载失败"
     });
@@ -45,14 +54,36 @@ export async function POST(request: Request) {
 async function proxyRemoteAsset(asset: LinkSourceDownloadAsset, signal?: AbortSignal) {
   if (!asset.remoteUrl) throw new Error("缺少远程文件地址。");
   const timeout = createDownloadIdleTimeout(signal);
-  let response: Response;
+  let response: Response | null = null;
 
   try {
-    response = await fetch(asset.remoteUrl, {
-      headers: asset.requestHeaders,
-      redirect: "follow",
-      signal: timeout.signal
-    });
+    let currentUrl = asset.remoteUrl;
+    let headers: Record<string, string> | undefined = asset.requestHeaders;
+    for (let redirects = 0; redirects <= 5; redirects += 1) {
+      await assertPublicHttpUrl(currentUrl);
+      const next = await fetch(currentUrl, {
+        headers,
+        redirect: "manual",
+        signal: timeout.signal
+      });
+      if ([301, 302, 303, 307, 308].includes(next.status)) {
+        await next.body?.cancel().catch(() => undefined);
+        const location = next.headers.get("location");
+        if (!location || redirects === 5) {
+          throw new Error("远程文件重定向过多或缺少目标地址。");
+        }
+        const nextUrl = new URL(location, currentUrl);
+        if (nextUrl.origin !== new URL(currentUrl).origin && headers) {
+          headers = Object.fromEntries(
+            Object.entries(headers).filter(([key]) => !["authorization", "cookie", "origin", "referer"].includes(key.toLowerCase()))
+          );
+        }
+        currentUrl = nextUrl.href;
+        continue;
+      }
+      response = next;
+      break;
+    }
   } catch (error) {
     timeout.clear();
     if (timeout.abortReason === "request") {
@@ -64,8 +95,14 @@ async function proxyRemoteAsset(asset: LinkSourceDownloadAsset, signal?: AbortSi
     throw error;
   }
 
+  if (!response) {
+    timeout.clear();
+    throw new Error("远程文件下载失败：未获得响应。");
+  }
+
   if (!response.ok) {
     timeout.clear();
+    await response.body?.cancel().catch(() => undefined);
     throw new Error(`远程文件下载失败：HTTP ${response.status}`);
   }
   timeout.reset();
@@ -75,6 +112,7 @@ async function proxyRemoteAsset(asset: LinkSourceDownloadAsset, signal?: AbortSi
     assertDownloadSize(asset, parseContentLength(response.headers.get("content-length")));
   } catch (error) {
     timeout.clear();
+    await response.body?.cancel().catch(() => undefined);
     throw error;
   }
 

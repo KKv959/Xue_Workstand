@@ -1,7 +1,8 @@
 import { execFile, spawn } from "child_process";
 import { promisify } from "util";
+import { mapWithConcurrency } from "./concurrency";
 import { extractLinksFromInput } from "./platform-links";
-import { clampText, isAbortError, throwIfAborted } from "./utils";
+import { clampText, createAbortError, isAbortError, throwIfAborted } from "./utils";
 
 const execFileAsync = promisify(execFile);
 const HIDDEN_CHILD_PROCESS_OPTIONS = { windowsHide: true };
@@ -69,8 +70,8 @@ export async function checkFeishuRuntime() {
   }
 }
 
-export async function publishFeishuDocument(input: { title: string; content: string }) {
-  return publishWithLarkCli(feishuConfig(), input);
+export async function publishFeishuDocument(input: { title: string; content: string }, options: { signal?: AbortSignal } = {}) {
+  return publishWithLarkCli(feishuConfig(), input, options);
 }
 
 export async function fetchFeishuSupportDocuments(input: string, options: { signal?: AbortSignal } = {}) {
@@ -79,12 +80,12 @@ export async function fetchFeishuSupportDocuments(input: string, options: { sign
   if (!refs.length) return [];
 
   const config = feishuConfig();
-  const documents: FeishuFetchedDocument[] = [];
-  for (const ref of refs) {
-    throwIfAborted(options.signal);
-    documents.push(await fetchFeishuDocument(config, ref, options));
-  }
-  return documents;
+  return mapWithConcurrency(
+    refs,
+    3,
+    (ref) => fetchFeishuDocument(config, ref, options),
+    { signal: options.signal }
+  );
 }
 
 export function hasFeishuDocLink(input?: string) {
@@ -95,7 +96,8 @@ export function extractFeishuSupportDocumentRefs(input?: string) {
   return uniqueFeishuDocRefs(input || "");
 }
 
-async function publishWithLarkCli(config: FeishuConfig, input: { title: string; content: string }) {
+async function publishWithLarkCli(config: FeishuConfig, input: { title: string; content: string }, options: { signal?: AbortSignal } = {}) {
+  throwIfAborted(options.signal);
   const args = [
     "docs",
     "+create",
@@ -112,7 +114,8 @@ async function publishWithLarkCli(config: FeishuConfig, input: { title: string; 
 
   const { stdout, stderr } = await spawnWithInput(config.opencliBin, args, input.content, {
     maxBuffer: 1024 * 1024 * 20,
-    timeout: 120000
+    timeout: 120000,
+    signal: options.signal
   });
   const output = stdout.trim();
   const payload = parseJsonish(output);
@@ -184,17 +187,34 @@ async function fetchFeishuDocument(
   }
 }
 
-function spawnWithInput(command: string, args: string[], input: string, options: { maxBuffer: number; timeout: number }) {
+function spawnWithInput(command: string, args: string[], input: string, options: { maxBuffer: number; timeout: number; signal?: AbortSignal }) {
   return new Promise<{ stdout: string; stderr: string }>((resolve, reject) => {
+    if (options.signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
     const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     let stdout = "";
     let stderr = "";
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const terminateChild = () => {
+      try { child.kill("SIGTERM"); } catch { /* ignore */ }
+      killTimer = setTimeout(() => {
+        try { child.kill("SIGKILL"); } catch { /* ignore */ }
+      }, 3_000);
+      killTimer.unref?.();
+    };
 
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      options.signal?.removeEventListener("abort", onAbort);
       if (error) {
         reject(error);
         return;
@@ -202,24 +222,33 @@ function spawnWithInput(command: string, args: string[], input: string, options:
       resolve({ stdout, stderr });
     };
 
+    const onAbort = () => {
+      terminateChild();
+      finish(createAbortError());
+    };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+
     const timer = setTimeout(() => {
-      child.kill("SIGTERM");
+      terminateChild();
       finish(new Error("飞书文档创建超时"));
     }, options.timeout);
 
+    child.stdin.on("error", () => undefined);
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       stdout += chunk;
-      if (stdout.length > options.maxBuffer) {
-        child.kill("SIGTERM");
+      stdoutBytes += Buffer.byteLength(chunk, "utf8");
+      if (stdoutBytes > options.maxBuffer) {
+        terminateChild();
         finish(new Error("飞书文档创建输出过大"));
       }
     });
     child.stderr.on("data", (chunk: string) => {
       stderr += chunk;
-      if (stderr.length > options.maxBuffer) {
-        child.kill("SIGTERM");
+      stderrBytes += Buffer.byteLength(chunk, "utf8");
+      if (stderrBytes > options.maxBuffer) {
+        terminateChild();
         finish(new Error("飞书文档创建错误输出过大"));
       }
     });

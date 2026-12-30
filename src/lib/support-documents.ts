@@ -53,8 +53,14 @@ export function hasPlainSupportText(input: string) {
   return withoutRefs.length >= 80;
 }
 
+type InFlightSupportDoc = {
+  promise: Promise<FetchedSupportDocument>;
+  controller: AbortController;
+  waiters: number;
+};
+
 const globalSupportDocInFlight = globalThis as typeof globalThis & {
-  __styleWorkbenchSupportDocInFlight?: Map<string, Promise<FetchedSupportDocument>>;
+  __styleWorkbenchSupportDocInFlight?: Map<string, InFlightSupportDoc>;
 };
 const supportDocInFlight = globalSupportDocInFlight.__styleWorkbenchSupportDocInFlight ??= new Map();
 
@@ -77,22 +83,57 @@ export async function fetchSupportDocuments(
 }
 
 function fetchSupportDocumentSingleflight(url: string, options: FetchSupportDocumentOptions): Promise<FetchedSupportDocument> {
-  const existing = supportDocInFlight.get(url);
-  if (existing) {
-    if (!options.signal) return existing;
-    return new Promise<FetchedSupportDocument>((resolve, reject) => {
-      const onAbort = () => reject(options.signal?.reason ?? new Error("支持文档读取已取消"));
-      options.signal?.addEventListener("abort", onAbort, { once: true });
-      if (options.signal?.aborted) onAbort();
-      existing.then(resolve, reject).finally(() => options.signal?.removeEventListener("abort", onAbort));
+  throwIfAborted(options.signal);
+  let entry = supportDocInFlight.get(url);
+  if (!entry) {
+    const controller = new AbortController();
+    const promise: Promise<FetchedSupportDocument> = fetchSupportDocument(url, { ...options, signal: controller.signal }).finally(() => {
+      if (supportDocInFlight.get(url) === created) supportDocInFlight.delete(url);
     });
+    const created: InFlightSupportDoc = { controller, waiters: 0, promise };
+    supportDocInFlight.set(url, created);
+    entry = created;
   }
 
-  const request = fetchSupportDocument(url, options).finally(() => {
-    if (supportDocInFlight.get(url) === request) supportDocInFlight.delete(url);
+  const current = entry;
+  current.waiters += 1;
+  let released = false;
+  const release = (aborted: boolean) => {
+    if (released) return;
+    released = true;
+    current.waiters = Math.max(0, current.waiters - 1);
+    if (aborted && current.waiters === 0) {
+      current.controller.abort();
+    }
+  };
+
+  if (!options.signal) {
+    return current.promise.finally(() => release(false));
+  }
+
+  return new Promise<FetchedSupportDocument>((resolve, reject) => {
+    const onAbort = () => {
+      release(true);
+      reject(options.signal?.reason ?? new Error("支持文档读取已取消"));
+    };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    if (options.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    current.promise.then(
+      (value: FetchedSupportDocument) => {
+        options.signal?.removeEventListener("abort", onAbort);
+        release(false);
+        resolve(value);
+      },
+      (error: unknown) => {
+        options.signal?.removeEventListener("abort", onAbort);
+        release(false);
+        reject(error);
+      }
+    );
   });
-  supportDocInFlight.set(url, request);
-  return request;
 }
 
 export function supportDocumentProviderLabel(provider: SupportDocumentProvider) {

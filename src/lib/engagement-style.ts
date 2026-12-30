@@ -316,7 +316,6 @@ async function loadLocalStyleCorpus() {
     await Promise.all([
       collectJsonSamples(path.join(root, "douyin"), "douyin", value),
       collectJsonSamples(path.join(root, "bilibili"), "bilibili", value),
-      collectJsonSamples(path.join(root, "douyin-hotlist", "accounts"), "unknown", value),
       collectBenchmarkSamples(root, value)
     ]);
     for (const channel of Object.keys(value) as EngagementStyleChannel[]) {
@@ -362,7 +361,8 @@ async function collectJsonSamples(
     try {
       parsed = JSON.parse(raw) as Record<string, unknown>;
     } catch (error) {
-      throw new Error(`互动风格样本 JSON 损坏：${entryPath}。${error instanceof Error ? error.message : "无法解析"}`);
+      console.warn(`跳过损坏的互动风格样本 JSON：${entryPath}（${error instanceof Error ? error.message : "无法解析"}）`);
+      continue;
     }
     const platform = parsed.platform === "bilibili" || parsed.platform === "douyin" ? parsed.platform : fallbackPlatform;
     const accountName = path.basename(path.dirname(path.dirname(entryPath)));

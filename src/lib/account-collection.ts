@@ -54,6 +54,16 @@ export async function collectAccountContent(
 
   await options.onProgress?.({ stage: "collect", message: "正在采集视频列表", progress: 28 });
   const collectPlan = makeCollectPlan(input.platform, input.limit, order, input.fromDate, input.toDate);
+  // B站账号资料是纯公开 HTTP 请求，可与视频列表采集并发执行。
+  const bilibiliProfilePromise = input.platform === "bilibili" && !existing?.avatarUrl && typeof resolveAccountProfile === "function"
+    ? resolveAccountProfile({
+        platform: "bilibili",
+        uid,
+        fallbackName: target.displayNameFallback || existing?.name || uid,
+        sourceUrl: target.sourceUrl,
+        signal: options.signal
+      }).catch(() => null)
+    : null;
   const result = await collectVideos({
     platform: input.platform,
     account: collectAccount,
@@ -76,41 +86,26 @@ export async function collectAccountContent(
     });
     result.rawCount = result.videos.length;
   }
-  if (input.platform === "douyin" && result.videos.length) {
-    await options.onProgress?.({ stage: "hydrate-details", message: "正在补全发布日期和互动数据", progress: 56 });
-    try {
-      result.videos = await hydrateDouyinVideoStatsBatch(result.videos, { signal: options.signal });
-    } catch (error) {
-      throwIfAborted(options.signal);
-      const message = error instanceof Error ? error.message : "抖音详情接口请求失败";
-      result.videos = result.videos.map((video) => ({
-        ...video,
-        statsHydration: {
-          status: "failed",
-          source: "opencli",
-          checkedAt: nowIso(),
-          missingFields: video.statsHydration?.missingFields || ["comments", "favorites", "shares"],
-          error: message
-        }
-      }));
-    }
-  }
 
   throwIfAborted(options.signal);
-  await options.onProgress?.({ stage: "profile", message: "正在补全账号资料", progress: 68 });
+  await options.onProgress?.({ stage: "profile", message: "正在补全账号资料", progress: 64 });
   const accountName = inferAccountNameFromCollectedData(
     input.platform,
     result.raw,
     target.displayNameFallback || existing?.name || uid
   );
   const inferredAvatarUrl = inferAccountAvatarFromCollectedData(result.videos, result.raw);
-  const profile = inferredAvatarUrl ? null : await resolveAccountProfile({
-    platform: input.platform,
-    uid,
-    fallbackName: accountName,
-    sourceUrl: target.sourceUrl,
-    signal: options.signal
-  });
+  const profile = inferredAvatarUrl
+    ? null
+    : bilibiliProfilePromise
+      ? await bilibiliProfilePromise
+      : await resolveAccountProfile({
+          platform: input.platform,
+          uid,
+          fallbackName: accountName,
+          sourceUrl: target.sourceUrl,
+          signal: options.signal
+        });
   const updatedAccount = await upsertAccount({
     platform: input.platform,
     name: profile?.name || accountName,
@@ -120,13 +115,41 @@ export async function collectAccountContent(
     lastCollectedAt: nowIso()
   });
 
-  await options.onProgress?.({ stage: "save", message: "正在筛选并写入账号库", progress: 84 });
+  await options.onProgress?.({ stage: "save", message: "正在筛选并写入账号库", progress: 76 });
   const dateFilter = buildDateFilterResult(result.videos, input.fromDate, input.toDate);
-  const filteredVideos = selectVideosForSave({
+  let filteredVideos = selectVideosForSave({
     videos: dateFilter.filteredVideos,
     limit: input.limit,
     order
   });
+  // aweme/post 列表已自带完整统计和发布时间；仅对筛选后仍缺统计/日期的抖音视频做按需补全，避免全量打 detail 触发风控。
+  if (input.platform === "douyin") {
+    const needsHydration = filteredVideos.filter((video) =>
+      video.statsHydration?.status !== "complete" || !video.publishedAt
+    );
+    if (needsHydration.length) {
+      await options.onProgress?.({ stage: "hydrate-details", message: `正在补全 ${needsHydration.length} 条缺失详情`, progress: 84 });
+      try {
+        const hydrated = await hydrateDouyinVideoStatsBatch(needsHydration, { signal: options.signal });
+        const byId = new Map(hydrated.map((video) => [video.id, video]));
+        filteredVideos = filteredVideos.map((video) => byId.get(video.id) || video);
+      } catch (error) {
+        throwIfAborted(options.signal);
+        const message = error instanceof Error ? error.message : "抖音详情接口请求失败";
+        const needsSet = new Set(needsHydration.map((video) => video.id));
+        filteredVideos = filteredVideos.map((video) => needsSet.has(video.id) ? ({
+          ...video,
+          statsHydration: {
+            status: "failed",
+            source: "opencli",
+            checkedAt: nowIso(),
+            missingFields: video.statsHydration?.missingFields || ["comments", "favorites", "shares"],
+            error: message
+          }
+        }) : video);
+      }
+    }
+  }
   throwIfAborted(options.signal);
   const videos = sortVideos(await saveVideos(updatedAccount, filteredVideos), order);
 

@@ -307,6 +307,7 @@
 .workbench-skeleton-list {
   display: grid;
   gap: var(--space-2);
+  animation: skeleton-delayed-reveal var(--motion-fast) var(--ease-out) 180ms both;
 }
 
 .workbench-skeleton-row {
@@ -324,6 +325,7 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
   gap: var(--space-3);
+  animation: skeleton-delayed-reveal var(--motion-fast) var(--ease-out) 180ms both;
 }
 
 .workbench-skeleton-card {

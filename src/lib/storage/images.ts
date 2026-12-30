@@ -2,11 +2,19 @@ import { runRecoverableLibraryMutation } from "./transactions";
 import path from "path";
 import { randomUUID } from "crypto";
 import { libraryRoot, normalizeStorageSegment } from "./core";
+import { createFileStatCache, type FileStatCache } from "./file-cache";
 import { readJsonFile, storageFs, writeFileAtomic, writeJsonFile } from "./fs";
 import { parseStoredRecord, STORAGE_SCHEMA_VERSION } from "./schemas";
 import type { ImageFile, ImageGenerationRecord, ImageGenerationSummary } from "../image-generation-types";
 import { imagePromptLabel } from "../image-mentions";
 import { mapWithConcurrency } from "../concurrency";
+
+const globalImageCache = globalThis as typeof globalThis & {
+  __styleWorkbenchImageRecordCache?: FileStatCache<ImageGenerationRecord>;
+  __styleWorkbenchImageMetaCache?: FileStatCache<ImageFile>;
+};
+const imageRecordCache = globalImageCache.__styleWorkbenchImageRecordCache ??= createFileStatCache<ImageGenerationRecord>(2000);
+const imageMetaCache = globalImageCache.__styleWorkbenchImageMetaCache ??= createFileStatCache<ImageFile>(4000);
 
 function recordPath(id: string) {
   return path.join(libraryRoot(), "images", "records", `${normalizeStorageSegment(id, "生图记录 ID")}.json`);
@@ -23,19 +31,44 @@ export function detectImageFormat(bytes: Buffer): ImageFile["format"] {
 export async function saveImageFile(bytes: Buffer, name: string): Promise<ImageFile> {
   if (!bytes.length || bytes.length > 40 * 1024 * 1024) throw new Error("图片为空或超过 40MB，请缩小后重试。");
   const image: ImageFile = { id: randomUUID(), name: name.slice(0, 160), format: detectImageFormat(bytes), createdAt: new Date().toISOString() };
+  const binaryTarget = filePath(image.id, image.format);
   try {
-    await writeFileAtomic(filePath(image.id, image.format), bytes);
-    await writeJsonFile(filePath(image.id, "json"), { ...image, schemaVersion: STORAGE_SCHEMA_VERSION });
+    await writeFileAtomic(binaryTarget, bytes);
+    try {
+      await writeJsonFile(filePath(image.id, "json"), { ...image, schemaVersion: STORAGE_SCHEMA_VERSION });
+    } catch (metaError) {
+      await storageFs.rm(binaryTarget, { force: true }).catch(() => undefined);
+      throw metaError;
+    }
   } catch { throw new Error("保存图片失败，请检查素材库目录权限和磁盘空间。"); }
   return image;
 }
 export async function getImageMetadata(id: string) {
   const target = filePath(id, "json");
-  const raw = await readJsonFile<unknown>(target);
-  if (!raw) throw Object.assign(new Error("找不到图片，请重新上传或刷新记录。"), { statusCode: 404 });
-  const image = parseStoredRecord<ImageFile>(target, raw, "image-file");
-  if (image.id !== id) throw new Error("图片记录 ID 不一致，请检查素材库。");
-  return image;
+  const cached = await imageMetaCache.read(target, async () => {
+    const raw = await readJsonFile<unknown>(target);
+    if (!raw) return null;
+    const image = parseStoredRecord<ImageFile>(target, raw, "image-file");
+    if (image.id !== id) throw new Error("图片记录 ID 不一致，请检查素材库。");
+    return image;
+  });
+  if (!cached) throw Object.assign(new Error("找不到图片，请重新上传或刷新记录。"), { statusCode: 404 });
+  return cached;
+}
+export async function getImageFileLocation(id: string) {
+  const image = await getImageMetadata(id);
+  const target = filePath(id, image.format);
+  const stat = await storageFs.stat(target).catch(() => null);
+  if (!stat || !stat.isFile()) {
+    throw Object.assign(new Error("读取图片文件失败，请检查素材库文件是否完整。"), { statusCode: 404 });
+  }
+  return {
+    image,
+    filePath: target,
+    size: stat.size,
+    etag: `"${image.id}-${stat.size}-${Math.trunc(stat.mtimeMs)}"`,
+    contentType: `image/${image.format}`
+  };
 }
 export async function getImageFile(id: string) {
   const image = await getImageMetadata(id);
@@ -46,11 +79,13 @@ export async function getImageFile(id: string) {
 }
 export async function getImageRecord(id: string): Promise<ImageGenerationRecord | null> {
   const target = recordPath(id);
-  const raw = await readJsonFile<unknown>(target);
-  if (!raw) return null;
-  const record = parseStoredRecord<ImageGenerationRecord>(target, raw, "image-generation");
-  if (record.id !== id) throw new Error("生图记录 ID 不一致，请检查素材库。");
-  return record;
+  return imageRecordCache.read(target, async () => {
+    const raw = await readJsonFile<unknown>(target);
+    if (!raw) return null;
+    const record = parseStoredRecord<ImageGenerationRecord>(target, raw, "image-generation");
+    if (record.id !== id) throw new Error("生图记录 ID 不一致，请检查素材库。");
+    return record;
+  });
 }
 // Records are immutable to other callers: only their owning job appends images, sequentially.
 export async function saveImageRecord(record: ImageGenerationRecord) {

@@ -3,6 +3,7 @@ import { promises as fs } from "fs";
 import path from "path";
 import { promisify } from "util";
 import { NextResponse } from "next/server";
+import { isLocalDirectRequest } from "@/lib/api-route";
 import { libraryRoot } from "@/lib/storage";
 import { getChatRuntimeConfig } from "@/lib/ai";
 import { getImageRuntimeConfig } from "@/lib/image-runtime";
@@ -10,12 +11,19 @@ import { checkFeishuRuntime } from "@/lib/feishu";
 import { probeChatModel } from "@/lib/model-runtime";
 import { resolveOpenCliCommand } from "@/lib/opencli";
 
+export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 const execFileAsync = promisify(execFile);
 const HIDDEN_CHILD_PROCESS_OPTIONS = { windowsHide: true };
 
 export async function GET(request: Request) {
+  if (!isLocalDirectRequest(request)) {
+    return NextResponse.json(
+      { error: "健康诊断接口仅允许本机访问。" },
+      { status: 403, headers: { "Cache-Control": "no-store" } }
+    );
+  }
   const runtime = resolveOpenCliCommand();
   const opencli = runtime.command;
   let opencliOk = false;

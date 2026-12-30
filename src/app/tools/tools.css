@@ -22,7 +22,7 @@
 .tools-module .btn.primary { background: var(--control-hero-bg); color: var(--control-primary-text); border-color: var(--text-strong); }
 .tools-module .btn.primary:hover:not(:disabled) { background: var(--control-hero-hover-bg); }
 .tools-module .btn:active:not(:disabled) { transform: scale(0.98); }
-.tools-result-pane { min-width: 0; padding: 0 var(--space-6) var(--space-6); animation: page-content-enter var(--motion-base) var(--ease-apple) both; }
+.tools-result-pane { min-width: 0; padding: 0 var(--space-6) var(--space-6); }
 .tools-transcript-preview { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; color: var(--text); font-size: var(--text-body); line-height: var(--line-height-reading); margin: 0; }
 .tools-transcript-details summary { cursor: pointer; color: var(--muted-strong); font-size: var(--text-meta); padding-block: var(--space-2); }
 .tools-inline-group,
@@ -536,7 +536,7 @@
 @media (prefers-reduced-motion: reduce) {
   .tools-module, .tools-module .btn, .tools-input-shell, .tools-source-textarea, .tools-candidate-card { transition: none; }
   .tools-candidate-card:hover, .tools-module .btn:active:not(:disabled) { transform: none; }
-  .tools-spin, .tools-result-pane { animation: none; }
+  .tools-spin { animation: none; }
 }
 
 .tools-module { scroll-margin-top: 20px; }

@@ -4,18 +4,6 @@ import { storedStyleEvidenceSchema, writerContextSchema } from "../writer-contex
 import { imageGenerationInputSchema } from "../image-generation-types";
 import { jobKinds } from "../types";
 import { startJobSchema } from "../job-validation";
-import { trendRadarSettingsSchema } from "../trendradar-native-types";
-
-export const trendRadarNativeStateSchema = z.object({
-  schemaVersion: z.literal(1),
-  generatedAt: z.string().datetime(), engineVersion: z.string().min(1),
-  settings: trendRadarSettingsSchema,
-  analysis: z.object({ core_trends: z.string(), sentiment_controversy: z.string(), signals: z.string(), rss_insights: z.string(), outlook_strategy: z.string() }),
-  counts: z.object({ hotlist: z.number().nonnegative(), rss: z.number().nonnegative(), matched: z.number().nonnegative(), analyzed: z.number().nonnegative() }),
-  warnings: z.array(z.string()), fallback: z.boolean(), fallbackReason: z.string().optional(),
-  html: z.string().min(1),
-  databases: z.array(z.object({ kind: z.enum(["news", "rss"]), day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), data: z.string().max(64 * 1024 * 1024).regex(/^[A-Za-z0-9+/]*={0,2}$/) })).max(2),
-});
 
 export const STORAGE_SCHEMA_VERSION = 1;
 
@@ -252,6 +240,7 @@ export type StoredRecordKind =
   | "gross-margin-monitor"
   | "gross-margin-accounts"
   | "gross-margin-account-cache"
+  | "gross-margin-standard-cache"
   | "gross-margin-project-cache"
   | "job"
   | "job-payload"
@@ -283,6 +272,20 @@ const schemas: Record<StoredRecordKind, z.ZodTypeAny> = {
   // 只读兼容旧的账号数组；新对象仍使用统一版本检查。
   "gross-margin-accounts": z.union([grossMarginAccountsSchema, versionedObject.extend({ accounts: grossMarginAccountsSchema }).transform(value => value.accounts)]),
   "gross-margin-account-cache": versionedObject.extend({ source: z.enum(["local", "wecom"]), accounts: grossMarginAccountsSchema, fetchedAt: timestampSchema.optional() }).passthrough(),
+  "gross-margin-standard-cache": versionedObject.extend({
+    fetchedAt: timestampSchema.optional(),
+    stale: z.boolean().optional(),
+    standards: z.array(z.object({
+      id: z.string().min(1),
+      platform: z.enum(["douyin", "bilibili"]),
+      accountName: z.string().min(1),
+      tier: z.enum(["major", "minor"]).optional(),
+      orderType: z.enum(["platform", "private", "daily"]),
+      orderTypeLabel: z.string().min(1),
+      playOptionHint: z.enum(["tech", "normal"]).optional(),
+      metrics: grossMarginStatsSchema
+    }).passthrough())
+  }).passthrough(),
   job: jobSchema,
   "job-payload": versionedObject.extend({ version: z.literal(1), input: startJobSchema }).passthrough(),
   "image-generation": imageGenerationInputSchema.extend({
@@ -314,6 +317,7 @@ export function storedRecordKind(target: string, root: string): StoredRecordKind
     if (segments.length === 2) {
       if (file === "accounts.json") return "gross-margin-accounts";
       if (file === "accounts.wecom-cache.json") return "gross-margin-account-cache";
+      if (file === "maintenance-standards.wecom-cache.json") return "gross-margin-standard-cache";
       if (/^(douyin|bilibili)\.template\.json$/.test(file)) return "gross-margin-template";
       if (/^(douyin|bilibili)\.json$/.test(file)) return "gross-margin-table";
     }
@@ -398,60 +402,7 @@ export const aiSettingsSchema = z.object({
   updatedAt: z.string().datetime().nullable(), overrides: z.record(aiPolicyValueSchema)
 }).strict();
 
-const radarGradeSchema = z.enum(["吊爆了", "有点东西", "能做", "还行", "先看看"]);
-const radarRatingSchema = z.enum(["吊爆了", "还行", "不行"]);
-const radarBoardSchema = z.enum(["entertainment", "game", "esports", "ai"]);
-const radarMonitorSchema = z.enum(["operations", "official", "esports", "breakout"]);
 const strings = z.array(z.string());
-const radarSignalSchema = z.object({
-  inputKind: z.enum(["hotlist", "rss", "video"]).optional(), observedAt: z.string().optional(),
-  metrics: z.object({ rank: z.number().optional(), likes: z.number().optional(), comments: z.number().optional(), views: z.number().optional() }).optional(),
-  id: z.string(), sourceId: z.string(), sourceName: z.string(), sourceType: z.enum(["official", "news", "video", "community", "social"]),
-  board: radarBoardSchema, title: z.string(), url: z.string().optional(), game: z.string(), category: z.string(), capturedAt: z.string(), publishedAt: z.string().optional(), heat: z.number(), trend: z.string(), tags: strings, summary: z.string().optional()
-});
-const radarEventSchema = z.object({
-  eventFingerprint: z.string().optional(), updatedAt: z.string().optional(), development: z.string().optional(),
-  timeline: z.array(z.object({ signalId: z.string(), title: z.string(), source: z.string(), url: z.string(), publishedAt: z.string().optional() })).max(30).optional(),
-  id: z.string(), board: radarBoardSchema, monitorType: radarMonitorSchema, monitorLabel: z.string(), triggerMode: z.string(), thresholdHint: z.string(), actionWindow: z.string(), priorityLabel: z.string(), scopeMatches: strings,
-  title: z.string(), game: z.string(), category: z.string(), status: z.enum(["ready", "watch", "risk"]), score: z.number(), freshness: z.string(), sources: z.number(), summary: z.string(), whyNow: z.string(), playerFocus: strings, angles: strings, evidence: strings, research: strings, risks: strings, accounts: strings, signalIds: strings, sourceIds: strings.optional(),
-  gradeLabel: radarGradeSchema.optional(), userRating: radarRatingSchema.optional(), entryPoint: z.string().optional(), commentDirection: z.string().optional(), publishedAt: z.string().optional(), retainedUntil: z.string().optional(),
-  displayInfo: z.object({ kind: radarMonitorSchema, subject: z.string(), headline: z.string(), statusLine: z.string(), timeLabel: z.string(), sourceLine: z.string(), facts: strings, primaryAction: z.string() })
-});
-const radarCounts = { sourceCount: z.number(), completedSourceCount: z.number(), failedSourceCount: z.number(), signalCount: z.number(), hotspotCount: z.number(), readyCount: z.number(), averageScore: z.number() };
-export const hotspotSnapshotSchema = z.object({
-  // 兼容现有规则版快照，后续写入统一添加版本号，不批量改写旧资产。
-  schemaVersion: z.literal(1).optional(), generatedAt: z.string(),
-  scouts: z.array(z.object({ id: z.string(), board: radarBoardSchema, name: z.string(), scope: z.string(), cadence: z.string(), cacheStatus: z.enum(["fresh", "validated", "network", "stale"]).optional(), sources: strings, status: z.enum(["running", "queued", "paused", "failed"]), coverage: z.number(), itemCount: z.number(), lastCheckedAt: z.string().optional(), error: z.string().optional() })),
-  signals: z.array(radarSignalSchema), hotspots: z.array(radarEventSchema),
-  summary: z.object({ ...radarCounts, generatedAt: z.string(), boardStats: z.array(z.object({ ...radarCounts, board: radarBoardSchema, topScore: z.number() })) }),
-  refresh: z.object({ requested: z.number(), completed: z.number(), failed: z.number(), sources: z.array(z.object({ id: z.string(), board: radarBoardSchema, name: z.string(), status: z.enum(["completed", "failed"]), itemCount: z.number(), error: z.string().optional() })) }),
-  analysis: z.object({ method: z.literal("ai-two-pass"), pipeline: z.literal("unified-events").optional(), eventCount: z.number().optional(), candidateCount: z.number(), coarseCount: z.number(), analyzedCount: z.number(), coverage: z.number(), reusedItemCount: z.number().optional(), fallback: z.boolean(), fallbackReason: z.string().optional() }).optional(),
-  dailyReport: z.object({ headline: z.string(), overview: z.string(), signals: strings, communityMood: z.string(), tomorrowWatch: strings }).optional()
-});
-export const hotspotFeedbackSchema = z.object({
-  schemaVersion: z.literal(1),
-  ratings: z.array(z.object({ hotspotId: z.string(), title: z.string(), summary: z.string(), rating: radarRatingSchema, updatedAt: z.string() })).max(1000),
-  history: z.array(z.object({ hotspotId: z.string(), rating: radarRatingSchema, updatedAt: z.string() })).max(1000)
-});
-
-export const hotspotCollectionSchema = z.object({
-  pipeline: z.literal("unified-events").optional(),
-  schemaVersion: z.literal(1), generatedAt: z.string(),
-  signals: z.array(radarSignalSchema), scouts: hotspotSnapshotSchema.shape.scouts,
-  status: z.enum(["collected", "analyzing", "completed", "failed", "cancelled"]),
-  analysis: hotspotSnapshotSchema.shape.analysis,
-  completedSignalIds: strings.optional(),
-  error: z.string().optional(), partialHotspots: z.array(radarEventSchema),
-  analyzedCount: z.number().nonnegative(), candidateCount: z.number().nonnegative()
-});
-
-export const hotspotCheckpointSchema = z.object({
-  schemaVersion: z.literal(1), key: z.string().regex(/^[a-f0-9]{64}$/),
-  createdAt: z.string().datetime(), result: z.unknown(), fallbackReason: z.string().optional()
-});
-
-
-
 const engagementResearchCount = z.number().int().nonnegative();
 export const commentCollectionAttemptSchema = z.object({
   videoId: z.string().min(1), requestedCount: engagementResearchCount, collectedCount: engagementResearchCount,
@@ -481,7 +432,7 @@ export const engagementResearchCacheSchema = z.object({
       videos: z.array(z.object({ id: z.string(), title: z.string(), query: z.string().optional(), commentCount: z.number().int().nonnegative().optional(), metric: z.number(), publishedAt: z.string().optional() })),
       comments: z.array(engagementSampleSchema), replyCommentCount: engagementResearchCount, error: z.string().optional()
     })).optional(),
-    usedQueries: strings.min(1).max(2), searchAnchors: strings, searchEventTerms: strings, failedQueries: strings,
+    usedQueries: strings.min(1).max(3), searchAnchors: strings, searchEventTerms: strings, failedQueries: strings,
     searchPlan: z.array(z.object({ query: z.string(), videoType: z.string(), discussion: z.string() })).optional(),
     capturedCommentCount: engagementResearchCount, relatedVideoCount: engagementResearchCount,
     relatedCommentCount: engagementResearchCount, freshCommentCount: engagementResearchCount,

@@ -8,25 +8,36 @@ export async function resolveAiPolicy(id: AiPolicyId): Promise<AiPolicyValue> {
   const definition = AI_POLICIES.find((entry) => entry.id === id)!;
   return settings.overrides[id] || { model: definition.model, effort: definition.effort };
 }
-export async function applyAiPolicy(configs: ChatRuntimeConfig[], id?: AiPolicyId) {
+export async function applyAiPolicy(configs: ChatRuntimeConfig[], id?: AiPolicyId): Promise<ChatRuntimeConfig[]> {
   if (!id) return configs;
   const policy = await resolveAiPolicy(id);
   const primaryModel = configs.find((config) => config.role === "primary")?.model;
-  return configs.map((config) => {
+  return configs.map((config): ChatRuntimeConfig => {
     // 备用节点若配置了与主节点不同的独立模型名，保留其自身模型以支持跨厂商容灾。
     const keepFallbackModel =
       config.role === "fallback" && Boolean(config.model) && Boolean(primaryModel) && config.model !== primaryModel;
+    const effort = policy.effort;
+    const nextReasoningEffort = effort === "default" ? config.reasoningEffort : effort;
+    const nextChatCompletionEffort =
+      effort === "default" || (keepFallbackModel && config.chatCompletionReasoningEffort === "none")
+        ? config.chatCompletionReasoningEffort
+        : effort;
     return {
       ...config,
       model: keepFallbackModel ? config.model : (policy.model || config.model),
-      ...(policy.effort === "default" ? {} : { reasoningEffort: policy.effort, chatCompletionReasoningEffort: policy.effort })
+      reasoningEffort: nextReasoningEffort,
+      chatCompletionReasoningEffort: nextChatCompletionEffort
     };
   });
 }
 export async function aiPolicySignature(ids: AiPolicyId[]) {
   const settings = await readAiSettings();
-  const legacy = ids.map((id) => settings.overrides[id] || AI_POLICIES.find((entry) => entry.id === id));
-  return JSON.stringify(legacy);
+  const normalized = ids.map((id) => {
+    const def = AI_POLICIES.find((entry) => entry.id === id);
+    const value = settings.overrides[id] || (def ? { model: def.model, effort: def.effort } : { model: "", effort: "default" });
+    return { id, model: value.model, effort: value.effort };
+  });
+  return JSON.stringify(normalized);
 }
 export async function getAiSettingsView(): Promise<AiSettingsView> {
   const settings = await readAiSettings();

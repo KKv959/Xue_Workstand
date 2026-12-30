@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function GET(request: Request) {
-  return apiJson(async () => {
+  const response = await apiJson(async () => {
     const pendingCreations = pendingJobCreations();
     return {
       ...await listJobSummaryChanges(new URL(request.url).searchParams.get("cursor") || undefined),
@@ -19,6 +19,8 @@ export async function GET(request: Request) {
     fallbackMessage: "读取任务失败",
     status: 500
   });
+  response.headers.set("Cache-Control", "private, no-store");
+  return response;
 }
 
 export async function POST(request: Request) {

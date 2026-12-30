@@ -179,9 +179,9 @@
 }
 
 .nav-link.pending {
-  border-color: color-mix(in oklch, var(--accent) 18%, var(--line));
+  border-color: transparent;
   color: var(--accent-strong);
-  background: color-mix(in oklch, var(--accent-tint) 46%, var(--panel-raised));
+  background: color-mix(in oklch, var(--text-strong) 5%, transparent);
 }
 
 .nav-emoji {
@@ -193,15 +193,7 @@
   border-radius: 0;
   color: var(--muted-strong);
   background: transparent;
-  transition: color var(--motion-fast) var(--ease-apple), transform var(--motion-base) var(--ease-apple);
-}
-
-.nav-link:hover .nav-emoji {
-  transform: translateX(2px);
-}
-
-.nav-link:active .nav-emoji {
-  transform: scale(0.94);
+  transition: color var(--motion-fast) var(--ease-apple);
 }
 
 .nav-link:hover .nav-emoji,
@@ -237,35 +229,31 @@
 
 .route-progress::before {
   position: absolute;
-  inset: 0 auto 0 0;
-  width: min(28vw, 320px);
-  border-radius: 999px;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    color-mix(in oklch, var(--accent-strong) 72%, transparent) 50%,
-    transparent 100%
-  );
+  inset: 0;
+  background: color-mix(in oklch, var(--accent-strong) 55%, transparent);
   content: "";
-  transform: translateX(-100%);
-  animation: route-progress-slide 1.4s ease-in-out infinite;
+  transform-origin: left center;
+  transform: scaleX(0);
+  animation: route-progress-advance 2.4s var(--ease-out) forwards;
 }
 
-@keyframes route-progress-slide {
-  to {
-    transform: translateX(calc(100vw + var(--sidebar-width)));
+@keyframes route-progress-advance {
+  0% {
+    transform: scaleX(0);
+  }
+
+  35% {
+    transform: scaleX(0.45);
+  }
+
+  100% {
+    transform: scaleX(0.84);
   }
 }
 
 @media (max-width: 900px) {
   .route-progress {
     left: 0;
-  }
-
-  @keyframes route-progress-slide {
-    to {
-      transform: translateX(100vw);
-    }
   }
 }
 

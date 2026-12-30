@@ -1005,6 +1005,7 @@
   gap: 8px;
   min-width: 0;
   padding: 10px;
+  animation: skeleton-delayed-reveal var(--motion-fast) var(--ease-out) 180ms both;
 }
 
 .douyin-hotlist-account-skeleton,

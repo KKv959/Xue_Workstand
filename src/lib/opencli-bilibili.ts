@@ -1,6 +1,7 @@
 import { SOURCE_VIDEO_COMMENT_THRESHOLD, selectEligibleCommentSources, sourceCommentCount, collectCommentSources, type CommentCollectionAttempt, type CommentCollectionBudget } from "./engagement-source-selection";
 import { mapWithConcurrency } from "./concurrency";
 import { fetchBilibiliHttp } from "./bilibili-http";
+import { assertPublicHttpUrl, readLimitedResponseText } from "./public-http-url";
 import { getBilibiliSourceCommentCounts, getBilibiliExpandedComments } from "./opencli-bilibili-comments";
 import { promises as fs } from "fs";
 import os from "os";
@@ -428,20 +429,22 @@ export async function getBilibiliVideoReference(
   const bvid = extractBvid(video.url || video.id || String(video.raw ?? ""));
   if (!bvid) return null;
 
-  const opencliFields: Record<string, unknown> = await getBilibiliVideoFields(bvid, options).catch((error) => {
+  // 公开 HTTP view 接口毫秒级返回 aid/cid/pic/title，优先使用，仅缺关键字段时回退慢速 OpenCLI 浏览器。
+  const publicFields: Record<string, unknown> = await getBilibiliPublicVideoFields(bvid, options).catch((error) => {
     if (isAbortError(error, options.signal)) throw error;
     return {};
   });
-  const publicFields =
-    extractBilibiliCid(opencliFields) && (stringField(opencliFields.thumbnail) || stringField(opencliFields.pic))
-      ? {}
-      : await getBilibiliPublicVideoFields(bvid, options).catch((error) => {
-          if (isAbortError(error, options.signal)) throw error;
-          return {};
-        });
+  const hasPublicCid = Boolean(extractBilibiliCid(publicFields));
+  const hasPublicCover = Boolean(stringField(publicFields.thumbnail) || stringField(publicFields.pic) || video.coverUrl);
+  const opencliFields: Record<string, unknown> = hasPublicCid && hasPublicCover
+    ? {}
+    : await getBilibiliVideoFields(bvid, options).catch((error) => {
+        if (isAbortError(error, options.signal)) throw error;
+        return {};
+      });
   const fields: Record<string, unknown> = {
-    ...publicFields,
-    ...opencliFields
+    ...opencliFields,
+    ...publicFields
   };
   const reference: BilibiliVideoReference = {
     bvid,
@@ -513,7 +516,36 @@ export async function hydrateBilibiliVideoStats(video: Video, options: OpenCliTi
   const bvid = extractBvid(video.url || video.id || String(video.raw ?? ""));
   if (!bvid) throw new Error("没有从视频记录里解析到 B 站 BV 号，无法补全统计数据。");
 
-  const metadata = await getBilibiliVideoFields(bvid, options);
+  // 优先走公开 HTTP view 接口（并发快、免开浏览器），仅在缺失或失败时兜底 OpenCLI。
+  let metadata: Record<string, unknown> | null = null;
+  let source: "public" | "opencli" = "public";
+  try {
+    const publicFields = await getBilibiliPublicVideoFields(bvid, options);
+    const stat = publicFields.stat && typeof publicFields.stat === "object" ? (publicFields.stat as Record<string, unknown>) : {};
+    const normalizedPublic: Record<string, unknown> = {
+      ...publicFields,
+      thumbnail: stringField(publicFields.pic) || stringField(publicFields.thumbnail),
+      view: stat.view ?? publicFields.view,
+      like: stat.like ?? publicFields.like,
+      reply: stat.reply ?? publicFields.reply,
+      favorite: stat.favorite ?? publicFields.favorite,
+      share: stat.share ?? publicFields.share
+    };
+    const publicComplete = (["view", "like", "reply", "favorite"] as const).every(
+      (field) => normalizedPublic[field] !== undefined && normalizedPublic[field] !== null
+    );
+    if (publicComplete) {
+      metadata = normalizedPublic;
+    }
+  } catch (error) {
+    if (isAbortError(error, options.signal)) throw error;
+  }
+
+  if (!metadata) {
+    source = "opencli";
+    metadata = await getBilibiliVideoFields(bvid, options);
+  }
+
   const requiredFields = ["view", "like", "reply", "favorite"] as const;
   const fieldMap = {
     view: "views",
@@ -526,7 +558,7 @@ export async function hydrateBilibiliVideoStats(video: Video, options: OpenCliTi
     .map((field) => fieldMap[field]);
   return {
     ...video,
-    coverUrl: String(metadata.thumbnail || video.coverUrl || ""),
+    coverUrl: String(metadata.thumbnail || metadata.pic || video.coverUrl || ""),
     duration: String(metadata.duration || video.duration || ""),
     stats: {
       views: toNumber(metadata.view ?? video.stats.views),
@@ -537,7 +569,7 @@ export async function hydrateBilibiliVideoStats(video: Video, options: OpenCliTi
     },
     statsHydration: {
       status: missingFields.length ? "partial" : "complete",
-      source: "opencli",
+      source: source === "public" ? "collect" : "opencli",
       checkedAt: nowIso(),
       missingFields
     },
@@ -806,18 +838,40 @@ async function resolveBilibiliVideoUrl(url: string, options: OpenCliTimingOption
   if (!isAllowedShortHost(url, "b23.tv")) return url;
 
   try {
-    const response = await fetchWithTimeout(url, {
-      redirect: "follow",
-      headers: {
-        "User-Agent": "Mozilla/5.0 style-library",
-        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+    let current = url;
+    for (let redirects = 0; redirects <= 5; redirects += 1) {
+      if (!isAllowedShortHost(current, "b23.tv") && !isAllowedShortHost(current, "bilibili.com")) {
+        return url;
       }
-    }, BILIBILI_FETCH_TIMEOUT_MS, options.signal);
-    const resolvedUrl = response.url || url;
-    if (extractBvid(resolvedUrl)) return resolvedUrl;
+      await assertPublicHttpUrl(current);
+      const response = await fetchWithTimeout(current, {
+        redirect: "manual",
+        headers: {
+          "User-Agent": "Mozilla/5.0 style-library",
+          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        }
+      }, BILIBILI_FETCH_TIMEOUT_MS, options.signal);
 
-    const text = await response.text().catch(() => "");
-    return extractBvid(text) ? text : resolvedUrl;
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        await response.body?.cancel().catch(() => undefined);
+        const location = response.headers.get("location");
+        if (!location || redirects === 5) return current;
+        const nextUrl = new URL(location, current).href;
+        if (extractBvid(nextUrl)) return nextUrl;
+        current = nextUrl;
+        continue;
+      }
+
+      const resolvedUrl = response.url || current;
+      if (extractBvid(resolvedUrl)) {
+        await response.body?.cancel().catch(() => undefined);
+        return resolvedUrl;
+      }
+
+      const text = await readLimitedResponseText(response, 128 * 1024).catch(() => "");
+      return extractBvid(text) ? text : resolvedUrl;
+    }
+    return current;
   } catch (error) {
     if (options.signal?.aborted) throw error;
     return url;

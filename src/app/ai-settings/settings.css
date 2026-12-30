@@ -34,7 +34,7 @@
 .ai-policy-error { grid-column: 1 / -1; color: var(--rose); font-size: var(--text-meta); line-height: var(--line-height-meta); overflow-wrap: anywhere; }
 .ai-settings-saved { position: fixed; z-index: 30; right: var(--space-6); bottom: var(--space-6); display: flex; align-items: center; gap: var(--space-2); max-width: calc(100% - var(--space-8)); padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel-raised); color: var(--text-strong); box-shadow: var(--shadow-float); font-size: var(--text-body); }
 .ai-settings-saved svg { flex: none; }
-.ai-settings-loading { display: grid; gap: var(--space-8); }
+.ai-settings-loading { display: grid; gap: var(--space-8); animation: skeleton-delayed-reveal var(--motion-fast) var(--ease-out) 180ms both; }
 .ai-settings-loading > div { display: grid; grid-template-columns: 176px 1fr; gap: var(--space-6); }
 .ai-settings-loading > div > span { height: 120px; border-radius: var(--radius-md); background: var(--panel-muted); }
 .ai-settings-loading > div > span:first-child { height: var(--space-8); }

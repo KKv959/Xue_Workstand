@@ -26,6 +26,10 @@ export async function withJobAdmission<T>(create: () => Promise<T>): Promise<T> 
   return admit(create);
 }
 
+export async function withActiveRequestAdmission<T>(run: () => Promise<T>): Promise<T> {
+  return withJobAdmission(run);
+}
+
 async function admit<T>(create: () => Promise<T>): Promise<T> {
   // 同步检查入口并计数；切换检查也能看到尚未落盘的创建请求。
   state.pendingJobCreations = pendingJobCreations() + 1;

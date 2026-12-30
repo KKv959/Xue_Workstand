@@ -23,8 +23,11 @@ export async function POST(request: Request) {
 
 export async function PUT(request: Request) {
   return apiJson(async () => {
-    const input = await parseJsonBody(request, baseSchema.extend({ content: z.string().min(1) }));
-    const style = await saveStyle(input.platform, input.accountId, input.content);
+    const input = await parseJsonBody(request, baseSchema.extend({
+      content: z.string().min(1).max(200_000),
+      expectedStyleHash: z.string().max(128).optional()
+    }));
+    const style = await saveStyle(input.platform, input.accountId, input.content, input.expectedStyleHash);
     return { style };
   }, {
     fallbackMessage: "保存风格卡失败"

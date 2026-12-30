@@ -5,6 +5,7 @@ const grossMarginAllowedPrefixes = [
   "/gross-margin",
   "/api/gross-margin",
   "/api/jobs",
+  "/api/remote/ready",
   "/api/remote/status",
   "/_next",
   "/favicon.ico"

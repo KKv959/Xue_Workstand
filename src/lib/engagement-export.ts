@@ -15,9 +15,9 @@ const DOCUMENT_FONT = {
   cs: "Arial Unicode MS"
 };
 
-export async function createEngagementDocx(recordId: string): Promise<EngagementExport> {
+export async function createEngagementDocx(recordId: string, options: { signal?: AbortSignal } = {}): Promise<EngagementExport> {
   const record = await resolveEngagementRecord(recordId);
-  const fileBaseName = await resolveExportAccountName(record);
+  const fileBaseName = await resolveExportAccountName(record, options.signal);
   const comments = record.comments?.items.map((item) => item.text.trim()).filter(Boolean) || [];
   const danmaku = record.danmaku?.items.map((item) => item.text.trim()).filter(Boolean) || [];
   const sourceUrl = record.sourceUrl?.trim() || record.resolvedUrl?.trim() || "";
@@ -107,7 +107,7 @@ export async function createEngagementDocx(recordId: string): Promise<Engagement
   };
 }
 
-async function resolveExportAccountName(record: Awaited<ReturnType<typeof resolveEngagementRecord>>) {
+async function resolveExportAccountName(record: Awaited<ReturnType<typeof resolveEngagementRecord>>, signal?: AbortSignal) {
   const existing = record.sourceAccountName?.trim();
   if (existing) return existing;
 
@@ -116,7 +116,7 @@ async function resolveExportAccountName(record: Awaited<ReturnType<typeof resolv
 
   if (record.platform === "douyin" || record.platform === "bilibili") {
     for (const url of getRecordCandidateUrls(record)) {
-      const accountName = await resolveLinkSourceAccountName(url).catch(() => "");
+      const accountName = await resolveLinkSourceAccountName(url, { signal }).catch(() => "");
       if (accountName) return accountName;
     }
   }

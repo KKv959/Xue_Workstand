@@ -16,7 +16,7 @@ export async function POST(request: Request) {
     const result = await transcribeLinkSource({
       url: input.url,
       titleHint: input.titleHint,
-      analyzeVideo: true,
+      analyzeVideo: false,
       signal: request.signal
     });
     return { result };

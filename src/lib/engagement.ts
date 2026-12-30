@@ -2,13 +2,15 @@ import { createHash, randomUUID } from "node:crypto";
 import { aiPolicySignature } from "./ai-policy-runtime";
 import { getConfiguredChatConfigs } from "./model-runtime";
 import { runCommentPipeline, pipelineKept, type CommentPipelineCheckpoint } from "./engagement-pipeline";
-import { commentPipelineCheckpointSchema, danmakuBatchCheckpointSchema } from "./storage/schemas";
+import { douyinBatchPlan, douyinDraftMessages, douyinReviewMessages, douyinRoundsSchema, parseDouyinReview, selectDouyinComments } from "./douyin-comment-generation";
+import { commentPipelineCheckpointSchema, danmakuBatchCheckpointSchema, engagementResearchCacheSchema } from "./storage/schemas";
 import { chatCompleteStrict, getChatRuntimeConfig } from "./ai";
 import { auditedCommentModelCall } from "./engagement-model-audit";
 import { classifyModelFailure } from "./model-runtime";
 import { z } from "zod";
 import {
   classifyEngagementCommentIntent,
+  extractNativeEmotes,
   hasNativeEmote,
   loadEngagementStyleProfile,
   normalizePlatformEmotes,
@@ -121,6 +123,7 @@ type CommentEntityCorrection = {
   stage: "brief" | "relatedResearch" | "comment";
 };
 
+const DOUYIN_ENGINE_VERSION = "engagement-v20-douyin-parallel";
 const ENGAGEMENT_ENGINE_VERSION = "engagement-v19-organic-comments";
 const ENGAGEMENT_DANMAKU_ENGINE_VERSION = "danmaku-v3-text-batch";
 const ENGAGEMENT_SOURCE_CACHE_VERSION = "engagement-v3";
@@ -486,7 +489,7 @@ function buildSavedCommentAsset(
     actualCount: comments.items.length,
     partial: comments.items.length < requestedCount,
     generationMode,
-    engineVersion: ENGAGEMENT_ENGINE_VERSION,
+    engineVersion: comments.engineVersion,
     timings,
     usedModel: comments.usedModel,
     fallback: comments.fallback,
@@ -910,12 +913,28 @@ export async function generateComments(input: {
   const transportGuard = buildEngagementTransportGuard([source.input, source.title, source.content], source.excludedVideoIds);
   const generationSource = sanitizeEngagementSource(source, transportGuard);
   const runtimeSignature = getConfiguredChatConfigs().map((config) => ({ baseUrl: config.baseUrl, responsesUrl: config.responsesUrl, chatCompletionsUrl: config.chatCompletionsUrl, model: config.model, wireApi: config.wireApi, reasoningEffort: config.reasoningEffort, serviceTier: config.serviceTier }));
-  const signature = createHash("sha256").update(JSON.stringify({ engine: ENGAGEMENT_ENGINE_VERSION, source: generationSource, count, platform, excludedComments, runtime: runtimeSignature, policy: await aiPolicySignature(["comment_plan", "comment_generate"]) })).digest("hex");
+  const engineVersion = platform === "douyin" ? DOUYIN_ENGINE_VERSION : ENGAGEMENT_ENGINE_VERSION;
+  const signature = createHash("sha256").update(JSON.stringify({ engine: engineVersion, source: generationSource, count, platform, excludedComments, runtime: runtimeSignature, policy: await aiPolicySignature(["comment_plan", "comment_generate"]) })).digest("hex");
   const checkpointKey = shortHash((input.checkpointId || randomUUID()) + ":" + signature);
   return withEngagementCacheLock("pipeline", checkpointKey, async () => {
     throwIfAborted(signal);
     const researchStartedAt = Date.now();
     const raw = await readEngagementCache<unknown>("pipeline", checkpointKey);
+    let reviewing = false;
+    const research = (onDouyinReferences?: (refs: string[]) => void) => buildEngagementCommentResearch({
+      fullText: generationSource.content, summary: "", topic: generationSource.title, subjects: [], keyFacts: [],
+      discussionAngles: [], skepticalAngles: [], anchorTerms: []
+    }, {
+      platform, excludedVideoIds: generationSource.excludedVideoIds, signal, onDouyinReferences,
+      onProgress: message => reviewing ? undefined : onProgress?.({ stage: "research", message, progress: 30 })
+    });
+    if (platform === "douyin") {
+      return generateDouyinComments({ raw, signature, checkpointKey, count, excludedComments, transportGuard,
+        article: formatCommentSource(generationSource), research, signal, onProgress: update => {
+          if (update.progress >= 70) reviewing = true;
+          return onProgress?.(update);
+        } });
+    }
     const parsed = raw === null ? null : commentPipelineCheckpointSchema.safeParse(raw);
     if (parsed && !parsed.success) throw new Error("评论批次检查点损坏，已停止恢复，请检查任务缓存；已有素材未被修改。");
     let state: CommentPipelineCheckpoint;
@@ -925,8 +944,7 @@ export async function generateComments(input: {
       if (state.signature !== signature || state.referenceSignature !== shortHash(JSON.stringify(state.research))) throw new Error("评论检查点与当前输入或表达参考不匹配，已停止恢复。");
       resumed = true;
     } else {
-      const research = await buildEngagementCommentResearch({ fullText: generationSource.content, summary: "", topic: generationSource.title, subjects: [], keyFacts: [], discussionAngles: [], skepticalAngles: [], anchorTerms: [] }, { platform, excludedVideoIds: generationSource.excludedVideoIds, signal, onProgress: (message) => onProgress?.({ stage: "research", message, progress: 30 }) });
-      const { cacheHit: _cacheHit, ...reference } = research;
+      const { cacheHit: _cacheHit, ...reference } = await research();
       void _cacheHit;
       state = commentPipelineCheckpointSchema.parse({ schemaVersion: 1, signature, referenceSignature: "pending", updatedAt: nowIso(), research: reference, rounds: [], batches: [], exhausted: false });
       state.referenceSignature = shortHash(JSON.stringify(state.research));
@@ -1015,12 +1033,197 @@ export async function generateComments(input: {
     const batches = state.batches.filter((batch) => batch.candidates || batch.error).map((batch) => ({ index: batch.index, requestedCount: batch.requestedCount, parsedCount: batch.candidates?.length || 0, model: batch.model, fallback: false, status: batch.candidates ? "completed" as const : "failed" as const, attempts: batch.attempts, fallbackReason: batch.error }));
     const items = texts.map((text, i) => makeCommentItem(text, platform, i, commentOrigin(text)));
     const reusedCount = items.filter((item) => item.origin === "reused_hot_comment").length;
-    return { checkpointKey, usedModel: batches.find((batch) => batch.model)?.model || "", fallback: Boolean(relatedResearch.summaryError || prefilterNote), fallbackReason: [relatedResearch.summaryError, prefilterNote].filter(Boolean).join("；") || undefined, briefMs: 0, researchMs, generationMs: Date.now() - generationStartedAt, cacheHits: parsed?.success ? ["research" as const] : [],
+    return { engineVersion, checkpointKey, usedModel: batches.find((batch) => batch.model)?.model || "", fallback: Boolean(relatedResearch.summaryError || prefilterNote), fallbackReason: [relatedResearch.summaryError, prefilterNote].filter(Boolean).join("；") || undefined, briefMs: 0, researchMs, generationMs: Date.now() - generationStartedAt, cacheHits: parsed?.success ? ["research" as const] : [],
       diagnostics: { relatedResearch: toRelatedCommentResearchDiagnostics(relatedResearch, voiceReferences), research: [toRelatedCommentResearchSummary(relatedResearch)], generation: {
         mode: "model_batch" as const, requestedCount: count, batchSize, batchCount: batches.length, parsedCount: candidates.length, completedCount: texts.length, supplementedCount: texts.length, reusedHotCommentCount: reusedCount, reusedRelatedCommentCount: reusedCount, aiGeneratedCount: items.length - reusedCount,
         lengthBuckets: summarizeCommentLengthBuckets(texts), intentBuckets: summarizeCommentIntentBuckets(texts), lowSignalRejectedCount: selection.lowSignalRejectedCount, syntheticRejectedCount: selection.syntheticRejectedCount, nearDuplicateRejectedCount: selection.nearDuplicateRejectedCount, repeatedStyleRejectedCount: selection.repeatedStyleRejectedCount, entityCorrectedCount: 0, unsupportedEntityRejectedCount: 0, transportRejectedCount: selection.transportRejectedCount, nativeEmoteCount: texts.filter(hasNativeEmote).length, batches
       } }, items };
   });
+}
+
+const douyinCheckpointSchema = z.object({
+  schemaVersion: z.literal(2), signature: z.string(), checksum: z.string(),
+  research: engagementResearchCacheSchema.shape.research.optional(),
+  rounds: douyinRoundsSchema, roundLimit: z.number().int().positive()
+});
+
+async function generateDouyinComments(input: {
+  raw: unknown; signature: string; checkpointKey: string; count: number; excludedComments: string[];
+  transportGuard: EngagementTransportGuard; article: string; research: (onReferences: (refs: string[]) => void) => Promise<EngagementCommentResearch>;
+  signal?: AbortSignal; onProgress?: GenerateEngagementOptions["onProgress"];
+}) {
+  const { raw, signature, checkpointKey, count, excludedComments, transportGuard, article, signal, onProgress } = input;
+  const started = Date.now();
+  const parsed = douyinCheckpointSchema.safeParse(raw ?? {
+    schemaVersion: 2, signature, checksum: "", rounds: [], roundLimit: 2
+  });
+  if (!parsed.success) throw new Error("评论批次检查点损坏，已停止恢复。");
+  const state = parsed.data;
+  const checksum = (value: typeof state) => shortHash(JSON.stringify({ ...value, checksum: "" }));
+  if (raw !== null && (state.signature !== signature || state.checksum !== checksum(state))) {
+    throw new Error("评论批次检查点损坏或输入已变化，已停止恢复。");
+  }
+  // 并行请求各自完成即保存。串行写入快照并隔离单次写错，避免慢写入覆盖或一次偶发失败阻断后续全部批次。
+  let writes = Promise.resolve();
+  function save() {
+    const snapshot = douyinCheckpointSchema.parse(state);
+    snapshot.checksum = checksum(snapshot);
+    const write = writes.catch(() => undefined).then(() => writeEngagementCache("pipeline", checkpointKey, snapshot));
+    writes = write;
+    return write;
+  }
+  let researchMs = 0;
+  let cacheHit = Boolean(state.research);
+  const texts = state.rounds.flatMap(round => round.review?.selected || []);
+  if (texts.length < count && state.rounds.length === state.roundLimit && state.rounds.at(-1)?.review) {
+    state.roundLimit++;
+  }
+  function preview() {
+    return texts.map((text, i) => makeCommentItem(text, "douyin", i));
+  }
+  let generationMs = 0;
+  const retry = (message: string) => onProgress?.({ stage: "generate", progress: 55, message });
+  while (texts.length < count) {
+    throwIfAborted(signal);
+    let round = state.rounds.at(-1);
+    if (!round || round.review) {
+      if (state.rounds.length >= state.roundLimit) break;
+      const missing = count - texts.length;
+      round = { count: missing, batches: douyinBatchPlan(missing).map(({ requestedCount }, index) => ({ index, requestedCount })) };
+      state.rounds.push(round);
+      await save();
+    }
+    const plan = douyinBatchPlan(round.count);
+    const existing = [...excludedComments, ...texts];
+    const pending = round.batches.filter(batch => !batch.result);
+    await onProgress?.({ stage: "generate", progress: texts.length ? 78 : 30,
+      message: texts.length ? `正在补写缺少的 ${round.count} 条评论` : `正在采集参考并生成评论，待生成 ${pending.length} 批` });
+    const roundController = new AbortController();
+    const onExternalAbort = () => roundController.abort(signal?.reason);
+    signal?.addEventListener("abort", onExternalAbort, { once: true });
+    if (signal?.aborted) roundController.abort(signal.reason);
+    const ready = Promise.withResolvers<string[]>();
+    const collect = async () => {
+      if (state.research) return;
+      const { cacheHit: hit, ...reference } = await input.research(ready.resolve);
+      researchMs = Date.now() - started;
+      cacheHit = hit;
+      state.research = engagementResearchCacheSchema.shape.research.parse(reference);
+      await save();
+    };
+    const collection = collect().finally(() => {
+      const samples = state.research?.referenceSamples || [];
+      ready.resolve(samples.filter(sample => sample.platform === "douyin").map(sample => sample.text));
+    });
+    // 即使采集先失败，也等待其他在途批次完成落盘；但一旦某批草稿失败，立即通过局部信号协同中止避免白等采集超时。
+    const collectionStatus = Promise.allSettled([collection]);
+    const draftStarted = Date.now();
+    const drafting = pending.map(async batch => {
+      const direction = plan[batch.index];
+      const output = await generateCommentBatch(douyinDraftMessages(article, direction, existing),
+        batch.requestedCount, roundController.signal, retry, checkpointKey);
+      const candidates = output.batchParsed.filter(text => {
+        const marks = extractNativeEmotes(text);
+        return !marks.length || (marks.length === 1 && direction.choices.includes(marks[0]));
+      });
+      const { model, fallback, fallbackReason } = output.result;
+      batch.result = { candidates, model, attempts: output.attempts, fallback, fallbackReason };
+      await save();
+    });
+    try {
+      const drafts = await Promise.allSettled(drafting);
+      generationMs += Date.now() - draftStarted;
+      const failure = drafts.find(result => result.status === "rejected");
+      if (failure) {
+        roundController.abort();
+        await collectionStatus;
+        throwIfAborted(signal);
+        throw failure.reason;
+      }
+      const references = (await ready.promise).filter(text => !containsEngagementTransportLeak(text, transportGuard));
+      if (!references.length) await collection;
+      const reviewStarted = Date.now();
+      const rows = round.batches.map(batch => batch.result!.candidates);
+      const interleaved = Array.from({ length: Math.max(...rows.map(row => row.length)) },
+        (_, i) => rows.map(row => row[i]).filter(Boolean)).flat();
+      const candidates = selectCommentSamples(interleaved, transportGuard, interleaved.length, existing, {
+        genericLimit: Math.round(round.count * 0.12), maxQuestionCount: Math.max(2, Math.ceil(round.count * 32 / 150)),
+        rejectShill: true, dedupeSimilar: true
+      }).items;
+      const check = async () => {
+        throwIfAborted(signal);
+        await onProgress?.({ stage: "generate", progress: texts.length ? 85 : 70, checkpointSaved: true,
+          message: `候选已保存，正在整组复核 ${candidates.length} 条评论` });
+        if (!candidates.length) return null;
+        const result = await requestCommentModelBatch("comment_generate",
+          () => douyinReviewMessages(article, references, candidates, existing),
+          text => {
+            const verdict = parseDouyinReview(parseJsonFromText(text), candidates.length);
+            if (!verdict) throw new CommentModelOutputError("评论复核的编号或格式无效，已保留候选，请重试。");
+            return verdict;
+          }, signal, retry, checkpointKey);
+        generationMs += Date.now() - reviewStarted;
+        return result;
+      };
+      const [checked] = await Promise.allSettled([check()]);
+      const [collected] = await collectionStatus;
+      throwIfAborted(signal);
+      if (collected.status === "rejected") throw collected.reason;
+      if (checked.status === "rejected") throw checked.reason;
+      if (!state.research) throw new Error("缺少抖音评论调研结果。");
+      const review = checked.value;
+      const verdict = review?.parsed || [];
+      const original = new Set(state.research.hotComments.map(commentOriginKey));
+      for (const sample of state.research.capturedSamples || []) original.add(commentOriginKey(sample.text));
+      verdict.forEach((row, i) => {
+        if (original.has(commentOriginKey(candidates[i]))) row.reason = "与采集原评相同";
+      });
+      const selected = selectDouyinComments(candidates, verdict, round.count, existing, isQuestionComment);
+      round.review = { verdict, selected, fallbackReason: review?.result.fallbackReason };
+      await save();
+      texts.push(...selected);
+      await onProgress?.({ stage: "generate", progress: texts.length === count ? 90 : 78,
+        message: `已选出 ${texts.length}/${count} 条评论`, checkpointSaved: true, previewComments: preview() });
+    } finally {
+      signal?.removeEventListener("abort", onExternalAbort);
+    }
+  }
+  if (!texts.length || !state.research) throw new Error("模型未返回可保存的评论，已保留检查点，请重试。");
+  const research = { ...state.research, cacheHit } as EngagementCommentResearch;
+  const references = selectCommentVoiceReferences(research);
+  const allBatches = state.rounds.flatMap(round => round.batches);
+  const batches = allBatches.map(({ requestedCount, result }, index) => ({
+    index, requestedCount, parsedCount: result!.candidates.length, model: result!.model,
+    fallback: result!.fallback, fallbackReason: result!.fallbackReason, status: "completed" as const, attempts: result!.attempts
+  }));
+  const candidates = allBatches.flatMap(batch => batch.result!.candidates);
+  const selection = selectCommentSamples(candidates, transportGuard, candidates.length, excludedComments, {
+    dedupeSimilar: true, rejectShill: true
+  });
+  const decisions = state.rounds.flatMap(round => round.review!.verdict)
+    .map(({ reason }, id) => ({ id, keep: !reason, reason }));
+  const fallbackReason = uniqueText([research.summaryError || "", ...batches.map(batch => batch.fallbackReason || ""),
+    ...state.rounds.map(round => round.review?.fallbackReason || "")]).join("；");
+  return {
+    engineVersion: DOUYIN_ENGINE_VERSION, checkpointKey, usedModel: batches[0].model, briefMs: 0,
+    fallback: Boolean(fallbackReason) || batches.some(batch => batch.fallback), fallbackReason: fallbackReason || undefined,
+    researchMs, generationMs, cacheHits: cacheHit ? ["research" as const] : [], items: preview(),
+    diagnostics: {
+      relatedResearch: toRelatedCommentResearchDiagnostics(research, references),
+      research: [toRelatedCommentResearchSummary(research)],
+      generation: {
+        mode: "model_batch" as const, requestedCount: count, batchSize: Math.max(...batches.map(batch => batch.requestedCount)),
+        batchCount: batches.length, parsedCount: candidates.length, completedCount: texts.length,
+        supplementedCount: texts.length - state.rounds[0].review!.selected.length, aiGeneratedCount: texts.length,
+        reusedHotCommentCount: 0, reusedRelatedCommentCount: 0, nativeEmoteCount: texts.filter(hasNativeEmote).length,
+        outputReview: { reviewedCount: decisions.length, rejectedCount: decisions.filter(row => !row.keep).length, decisions },
+        lengthBuckets: summarizeCommentLengthBuckets(texts), intentBuckets: summarizeCommentIntentBuckets(texts),
+        lowSignalRejectedCount: selection.lowSignalRejectedCount, syntheticRejectedCount: selection.syntheticRejectedCount,
+        nearDuplicateRejectedCount: selection.nearDuplicateRejectedCount, repeatedStyleRejectedCount: selection.repeatedStyleRejectedCount,
+        entityCorrectedCount: 0, unsupportedEntityRejectedCount: 0, transportRejectedCount: selection.transportRejectedCount, batches
+      }
+    }
+  };
 }
 
 const generatedCommentDecisionSchema = z.object({

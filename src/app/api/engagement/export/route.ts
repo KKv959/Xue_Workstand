@@ -3,6 +3,7 @@ import { z } from "zod";
 import { apiError } from "@/lib/api-route";
 import { createEngagementDocx } from "@/lib/engagement-export";
 
+export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 const schema = z.object({
@@ -15,7 +16,7 @@ export async function GET(request: Request) {
     const input = schema.parse({
       recordId: searchParams.get("recordId")
     });
-    const result = await createEngagementDocx(input.recordId);
+    const result = await createEngagementDocx(input.recordId, { signal: request.signal });
     const headers = new Headers({
       "Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       "Content-Disposition": `attachment; filename="engagement.docx"; filename*=UTF-8''${encodeURIComponent(result.fileName)}`,

@@ -1,25 +1,11 @@
-import { apiError } from "@/lib/api-route";
-import { getDraftAssetFile } from "@/lib/storage";
+import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
-export async function GET(request: Request) {
-  try {
-    const url = new URL(request.url);
-    const draftId = url.searchParams.get("draftId") || "";
-    const path = url.searchParams.get("path") || "";
-    if (!draftId || !path) throw new Error("缺少素材路径");
-    const file = await getDraftAssetFile(draftId, path);
-    return new Response(file.bytes as unknown as BodyInit, {
-      headers: {
-        "Content-Type": file.contentType,
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff"
-      }
-    });
-  } catch (error) {
-    return apiError(error, {
-      fallbackMessage: "读取素材失败"
-    });
-  }
+export async function GET() {
+  return NextResponse.json(
+    { error: "该旧版草稿素材文件接口已停用。" },
+    { status: 410 }
+  );
 }

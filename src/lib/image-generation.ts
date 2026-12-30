@@ -12,7 +12,10 @@ export async function generateImages(id: string, input: ImageGenerationInput, op
   const params = imageGenerationInputSchema.parse(input);
   const policy = await resolveAiPolicy("image_generate");
   const baseConfig = imageConfig(params.profileId);
-  const config = { ...baseConfig, model: policy.model || baseConfig.model };
+  // 仅对默认配置应用 AI 策略覆写；多模型对比选择独立 profile 时保留该 profile 自带模型名。
+  const config = params.profileId === "default"
+    ? { ...baseConfig, model: policy.model || baseConfig.model }
+    : baseConfig;
   const prompt = resolveImageMentions(params.prompt, params.referenceIds);
   if (params.parentRecordId) {
     const parent = await getImageRecord(params.parentRecordId);
@@ -32,6 +35,7 @@ export async function generateImages(id: string, input: ImageGenerationInput, op
       return { name: `${image.id}.${image.format}`, bytes, contentType };
     })
   );
+
   for (let index = 0; index < params.count; index++) {
     options.signal?.throwIfAborted();
     await options.onProgress(`正在生成第 ${index + 1} / ${params.count} 张图片`, 10 + Math.floor(index / params.count * 85), false);

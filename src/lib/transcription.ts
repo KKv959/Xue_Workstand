@@ -1,4 +1,4 @@
-import { getDouyinSingleVideoReference } from "./opencli-douyin-detail";
+import { getDouyinSingleVideoReference, getDouyinVideoIdentity } from "./opencli-douyin-detail";
 import { execFile } from "child_process";
 import { randomUUID } from "crypto";
 import { promises as fs } from "fs";
@@ -6,7 +6,7 @@ import os from "os";
 import path from "path";
 import { promisify } from "util";
 import { createAbortError, isAbortError, throwIfAborted } from "./utils";
-import { assertPublicHttpUrl, downloadPublicHttpMedia } from "./public-http-url";
+import { assertPublicHttpUrl, downloadPublicHttpMedia, fetchPublicHttpBuffer } from "./public-http-url";
 import {
   buildOpenCliBrowserArgs,
   downloadBilibiliVideo,
@@ -379,7 +379,105 @@ export async function transcribeStandaloneVideo(input: {
   }
 }
 
+type InFlightLinkTranscript = {
+  promise: Promise<LinkTranscriptionResult>;
+  controller: AbortController;
+  waiters: number;
+};
+
+const LINK_TRANSCRIPT_CACHE_TTL_MS = 3 * 60 * 1000;
+const LINK_TRANSCRIPT_CACHE_MAX = 64;
+const globalLinkTranscriptCache = globalThis as typeof globalThis & {
+  __styleWorkbenchLinkTranscriptCache?: Map<string, { expiresAt: number; value: LinkTranscriptionResult }>;
+  __styleWorkbenchLinkTranscriptInFlight?: Map<string, InFlightLinkTranscript>;
+};
+const linkTranscriptCache = globalLinkTranscriptCache.__styleWorkbenchLinkTranscriptCache ??= new Map();
+const linkTranscriptInFlight = globalLinkTranscriptCache.__styleWorkbenchLinkTranscriptInFlight ??= new Map();
+
 export async function transcribeLinkSource(input: {
+  url: string;
+  titleHint?: string;
+  analyzeVideo?: boolean;
+  signal?: AbortSignal;
+}): Promise<LinkTranscriptionResult> {
+  throwIfAborted(input.signal);
+  const cacheKey = `${input.url.trim()}|${input.analyzeVideo ? "analyze" : "text"}`;
+  const cached = linkTranscriptCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return { ...cached.value, title: input.titleHint || cached.value.title };
+  }
+  if (cached) linkTranscriptCache.delete(cacheKey);
+
+  if (typeof AbortController === "undefined") {
+    const result = await runTranscribeLinkSource(input);
+    if (result.text.trim()) {
+      linkTranscriptCache.delete(cacheKey);
+      linkTranscriptCache.set(cacheKey, { expiresAt: Date.now() + LINK_TRANSCRIPT_CACHE_TTL_MS, value: result });
+    }
+    return result;
+  }
+
+  let entry = linkTranscriptInFlight.get(cacheKey);
+  if (!entry) {
+    const controller = new AbortController();
+    const promise: Promise<LinkTranscriptionResult> = runTranscribeLinkSource({ ...input, signal: controller.signal }).then((result) => {
+      if (result.text.trim()) {
+        linkTranscriptCache.delete(cacheKey);
+        linkTranscriptCache.set(cacheKey, { expiresAt: Date.now() + LINK_TRANSCRIPT_CACHE_TTL_MS, value: result });
+        while (linkTranscriptCache.size > LINK_TRANSCRIPT_CACHE_MAX) {
+          const oldest = linkTranscriptCache.keys().next().value;
+          if (!oldest) break;
+          linkTranscriptCache.delete(oldest);
+        }
+      }
+      return result;
+    }).finally(() => {
+      if (linkTranscriptInFlight.get(cacheKey) === created) linkTranscriptInFlight.delete(cacheKey);
+    });
+    const created: InFlightLinkTranscript = { controller, waiters: 0, promise };
+    linkTranscriptInFlight.set(cacheKey, created);
+    entry = created;
+  }
+
+  const current = entry;
+  current.waiters += 1;
+  let released = false;
+  const release = (aborted: boolean) => {
+    if (released) return;
+    released = true;
+    current.waiters = Math.max(0, current.waiters - 1);
+    if (aborted && current.waiters === 0) current.controller.abort();
+  };
+
+  if (!input.signal) {
+    return current.promise.finally(() => release(false));
+  }
+  return new Promise<LinkTranscriptionResult>((resolve, reject) => {
+    const onAbort = () => {
+      release(true);
+      reject(createAbortError());
+    };
+    input.signal?.addEventListener("abort", onAbort, { once: true });
+    if (input.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    current.promise.then(
+      (value: LinkTranscriptionResult) => {
+        input.signal?.removeEventListener("abort", onAbort);
+        release(false);
+        resolve(value);
+      },
+      (error: unknown) => {
+        input.signal?.removeEventListener("abort", onAbort);
+        release(false);
+        reject(error);
+      }
+    );
+  });
+}
+
+async function runTranscribeLinkSource(input: {
   url: string;
   titleHint?: string;
   analyzeVideo?: boolean;
@@ -388,7 +486,7 @@ export async function transcribeLinkSource(input: {
   throwIfAborted(input.signal);
   const startedAt = Date.now();
   const resolvedUrl = await resolveShareUrl(input.url, { signal: input.signal }).catch((error) => {
-    if (isAbortError(error)) throw error;
+    if (isAbortError(error, input.signal) || isPrivateUrlError(error)) throw error;
     return input.url;
   });
   const platform = detectPlatformFromLink(resolvedUrl || input.url);
@@ -537,18 +635,27 @@ function normalizeTemporaryFileName(value: string) {
   return value.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "remote-video";
 }
 
-export async function resolveLinkSourceAccountName(url: string) {
+export async function resolveLinkSourceAccountName(url: string, options: AbortableOptions = {}) {
+  throwIfAborted(options.signal);
   const inputUrl = url.trim();
   if (!inputUrl) return "";
-  const resolvedUrl = await resolveShareUrl(inputUrl).catch(() => inputUrl);
+  const resolvedUrl = await resolveShareUrl(inputUrl, options).catch((error) => {
+    if (isAbortError(error, options.signal) || isPrivateUrlError(error)) throw error;
+    return inputUrl;
+  });
   const platform = detectPlatformFromLink(resolvedUrl || inputUrl);
   if (platform !== "douyin" && platform !== "bilibili") return "";
-  const metadata = await resolveLinkStatsMetadata(resolvedUrl || inputUrl, platform);
+  if (platform === "douyin") {
+    const identity = await getDouyinVideoIdentity(resolvedUrl || inputUrl, { signal: options.signal }).catch(() => null);
+    if (identity?.authorName?.trim()) return identity.authorName.trim();
+  }
+  const metadata = await resolveLinkStatsMetadata(resolvedUrl || inputUrl, platform, options);
   if (metadata.sourceAccountName) return metadata.sourceAccountName;
   const media = await resolveLinkSourceMedia({
     url: inputUrl,
     resolvedUrl,
-    platform
+    platform,
+    signal: options.signal
   }).catch(() => null);
   return media?.sourceAccountName?.trim() || "";
 }
@@ -814,64 +921,66 @@ export async function transcribeWithVolcengine(
   }
 
   const timings: Timing[] = [];
-  const readStartedAt = Date.now();
-  const audioBytes = await fs.readFile(mediaPath);
-  timings.push({ stage: "read-audio-file", ms: Date.now() - readStartedAt });
-  const encodeStartedAt = Date.now();
-  const audioData = audioBytes.toString("base64");
-  timings.push({ stage: "encode-audio-base64", ms: Date.now() - encodeStartedAt });
-  const body = {
-    user: {
-      uid: config.uid || config.apiKey || config.appKey || "style-library"
-    },
-    audio: {
-      format: config.audioFormat || inferVolcengineAudioFormat(mediaPath),
-      data: audioData
-    },
-    request: {
-      model_name: "bigmodel",
-      enable_itn: true,
-      enable_punc: true,
-      show_utterances: true
-    }
-  };
-
-  const serializedBody = JSON.stringify(body);
-
   const startedAt = Date.now();
   const taskId = randomUUID();
   const headers = buildVolcengineHeaders(config, taskId);
   let lastError: unknown;
   let submitted = false;
 
-  // 1) 提交阶段单独重试，确保提交成功后 query 瞬时故障不会重新 submit 造成重复计费。
-  for (let submitAttempt = 0; submitAttempt <= config.retryCount; submitAttempt += 1) {
-    const attemptPrefix = submitAttempt > 0 ? `retry-${submitAttempt + 1}-` : "";
-    try {
-      const submitStartedAt = Date.now();
-      const submitResponse = await fetchWithTimeout(
-        config.submitUrl,
-        {
-          method: "POST",
-          headers,
-          body: serializedBody
-        },
-        config.timeoutMs,
-        options.signal
-      );
-      await assertVolcengineResponse(submitResponse, "提交火山引擎转写任务", ["20000000"]);
-      timings.push({ stage: `${attemptPrefix}volcengine-submit`, ms: Date.now() - submitStartedAt });
-      submitted = true;
-      break;
-    } catch (error) {
-      if (isAbortError(error)) throw error;
-      lastError = error;
-      if (!shouldRetryVolcengineError(error) || submitAttempt >= config.retryCount) {
-        break;
+  // 1) 提交阶段在独立块内构造和释放大内存音频 Base64/JSON，避免长达数分钟的轮询期占用 4-5x 内存。
+  {
+    const readStartedAt = Date.now();
+    const audioBytes = await fs.readFile(mediaPath);
+    timings.push({ stage: "read-audio-file", ms: Date.now() - readStartedAt });
+    const encodeStartedAt = Date.now();
+    const audioData = audioBytes.toString("base64");
+    timings.push({ stage: "encode-audio-base64", ms: Date.now() - encodeStartedAt });
+    const serializedBody = JSON.stringify({
+      user: {
+        uid: config.uid || config.apiKey || config.appKey || "style-library"
+      },
+      audio: {
+        format: config.audioFormat || inferVolcengineAudioFormat(mediaPath),
+        data: audioData
+      },
+      request: {
+        model_name: "bigmodel",
+        enable_itn: true,
+        enable_punc: true,
+        show_utterances: true
       }
-      const backoffMs = 1200 * (submitAttempt + 1);
-      timings.push({ stage: `${attemptPrefix}volcengine-retry-wait`, ms: backoffMs });
-      await sleep(backoffMs, options.signal);
+    });
+
+    // 提交阶段单独重试，确保提交成功后 query 瞬时故障不会重新 submit 造成重复计费。
+    for (let submitAttempt = 0; submitAttempt <= config.retryCount; submitAttempt += 1) {
+      const attemptPrefix = submitAttempt > 0 ? `retry-${submitAttempt + 1}-` : "";
+      try {
+        const submitStartedAt = Date.now();
+        const submitResponse = await fetchWithTimeout(
+          config.submitUrl,
+          {
+            method: "POST",
+            headers,
+            body: serializedBody
+          },
+          config.timeoutMs,
+          options.signal
+        );
+        await assertVolcengineResponse(submitResponse, "提交火山引擎转写任务", ["20000000"]);
+        await submitResponse.body?.cancel().catch(() => undefined);
+        timings.push({ stage: `${attemptPrefix}volcengine-submit`, ms: Date.now() - submitStartedAt });
+        submitted = true;
+        break;
+      } catch (error) {
+        if (isAbortError(error, options.signal)) throw error;
+        lastError = error;
+        if (!shouldRetryVolcengineError(error) || submitAttempt >= config.retryCount) {
+          break;
+        }
+        const backoffMs = 1200 * (submitAttempt + 1);
+        timings.push({ stage: `${attemptPrefix}volcengine-retry-wait`, ms: backoffMs });
+        await sleep(backoffMs, options.signal);
+      }
     }
   }
 
@@ -880,13 +989,18 @@ export async function transcribeWithVolcengine(
     throw lastError instanceof Error ? lastError : new Error("火山引擎转写失败");
   }
 
-  // 2) 查询阶段复用已提交 taskId；遇瞬时故障原地重试查询并采用渐进轮询间隔。
+  // 2) 查询阶段复用已提交 taskId；遇瞬时故障原地重试查询并采用渐进轮询间隔与总截止时间。
   const queryStartedAt = Date.now();
+  const queryDeadlineMs = queryStartedAt + Math.max(config.maxPollAttempts * Math.max(config.pollIntervalMs, 1000) * 3, 10 * 60_000);
   let pollWaitMs = 0;
   let queryRequestMs = 0;
   let consecutiveQueryErrors = 0;
   for (let pollAttempt = 0; pollAttempt < config.maxPollAttempts; pollAttempt += 1) {
     throwIfAborted(options.signal);
+    if (Date.now() > queryDeadlineMs) {
+      timings.push({ stage: "volcengine-total-attempts", ms: Date.now() - startedAt });
+      throw new Error("火山引擎转写任务查询超过总时长上限，请稍后重试。");
+    }
     if (pollAttempt > 0) {
       const waitStartedAt = Date.now();
       const adaptiveWaitMs = Math.min(
@@ -911,6 +1025,7 @@ export async function transcribeWithVolcengine(
       queryRequestMs += Date.now() - queryRequestStartedAt;
       const statusCode = getVolcengineHeader(queryResponse, "X-Api-Status-Code");
       if (statusCode === "20000001" || statusCode === "20000002") {
+        await queryResponse.body?.cancel().catch(() => undefined);
         consecutiveQueryErrors = 0;
         continue;
       }
@@ -931,7 +1046,7 @@ export async function transcribeWithVolcengine(
         segments
       };
     } catch (error) {
-      if (isAbortError(error)) throw error;
+      if (isAbortError(error, options.signal)) throw error;
       lastError = error;
       if (!shouldRetryVolcengineError(error) || consecutiveQueryErrors >= config.retryCount) {
         timings.push({ stage: "volcengine-total-attempts", ms: Date.now() - startedAt });
@@ -1148,6 +1263,17 @@ function formatErrorDetail(error: unknown) {
   return message.replace(/\s+/g, " ").trim();
 }
 
+function isPrivateUrlError(error: unknown) {
+  return Boolean(
+    error &&
+    typeof error === "object" &&
+    "statusCode" in error &&
+    (error as { statusCode?: unknown }).statusCode === 400 &&
+    error instanceof Error &&
+    /不能指向本机或内网地址|只支持 HTTP\/HTTPS|格式不正确/.test(error.message)
+  );
+}
+
 async function resolveShareUrl(url: string, options: AbortableOptions = {}) {
   throwIfAborted(options.signal);
   // Full Douyin work links already identify the target; avoid a redundant page GET.
@@ -1182,8 +1308,9 @@ async function resolveShareUrl(url: string, options: AbortableOptions = {}) {
       return response.url || current;
     }
     return current;
-  } catch {
+  } catch (error) {
     if (options.signal?.aborted) throw createAbortError();
+    if (isPrivateUrlError(error)) throw error;
     return url;
   } finally {
     options.signal?.removeEventListener("abort", abort);
@@ -1346,21 +1473,22 @@ function formatLinkBrowserResolutionError(platformLabel: "B站" | "抖音", erro
 
 async function resolveGenericLinkMedia(url: string, options: AbortableOptions = {}) {
   throwIfAborted(options.signal);
-  const response = await fetch(url, {
-    redirect: "follow",
-    signal: options.signal,
+  const signal = AbortSignal.any([AbortSignal.timeout(20_000), ...(options.signal ? [options.signal] : [])]);
+  const { buffer, finalUrl } = await fetchPublicHttpBuffer(url, {
+    signal,
+    maxBytes: 2 * 1024 * 1024,
     headers: {
       "User-Agent": browserUserAgent()
     }
   });
-  const html = await response.text().catch(() => "");
+  const html = buffer.toString("utf8");
   const mediaUrls = [
     ...Array.from(html.matchAll(/https?:\\?\/\\?\/[^"'<>\\]+?(?:\.mp4|\.m4a|\.mp3|mime_type=(?:video|audio)_[^"'<>\\]+)/gi)).map((match) =>
       match[0].replaceAll("\\/", "/")
     )
   ];
   return {
-    mediaId: response.url,
+    mediaId: finalUrl,
     title: normalizeTitle(extractHtmlTitle(html)),
     sourceAccountName: "",
     coverUrl: normalizeRemoteImageUrl(extractHtmlImage(html)),
@@ -1739,64 +1867,100 @@ async function downloadRemoteVideoAsset(
   throw new Error(`${platformLabel}视频直连下载失败：${formatMediaAttempts(attempts)}`);
 }
 
+const MAX_REMOTE_VIDEO_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024;
+
 async function mergeRemoteVideoAndAudio(
   videoUrl: string,
   audioUrl: string,
   fileName: string,
   options: AbortableOptions = {}
 ) {
-  const target = path.join(os.tmpdir(), `style-library-${randomUUID()}-${fileName}`);
-  const args = [
-    "-hide_banner",
-    "-loglevel",
-    "error",
-    "-nostdin",
-    "-y",
-    "-rw_timeout",
-    "15000000",
-    ...buildFfmpegHeaderArgs(videoUrl),
-    "-i",
-    videoUrl,
-    ...buildFfmpegHeaderArgs(audioUrl),
-    "-i",
-    audioUrl,
-    "-map",
-    "0:v:0",
-    "-map",
-    "1:a:0",
-    "-c",
-    "copy",
-    "-movflags",
-    "+faststart",
-    target
-  ];
-  return runFfmpegDownload(args, target, options);
+  const target = path.join(os.tmpdir(), `style-library-${randomUUID()}-${normalizeTemporaryFileName(fileName)}`);
+  const videoTemp = `${target}.video`;
+  const audioTemp = `${target}.audio`;
+  try {
+    throwIfAborted(options.signal);
+    const startedAt = Date.now();
+    await Promise.all([
+      downloadPublicHttpMedia(videoUrl, videoTemp, {
+        signal: options.signal,
+        headers: buildRemoteAssetRequestHeaders(videoUrl),
+        maxBytes: MAX_REMOTE_VIDEO_DOWNLOAD_BYTES
+      }),
+      downloadPublicHttpMedia(audioUrl, audioTemp, {
+        signal: options.signal,
+        headers: buildRemoteAssetRequestHeaders(audioUrl),
+        maxBytes: 512 * 1024 * 1024
+      })
+    ]);
+    const args = [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-nostdin",
+      "-y",
+      "-protocol_whitelist",
+      "file,pipe",
+      "-i",
+      videoTemp,
+      "-i",
+      audioTemp,
+      "-map",
+      "0:v:0",
+      "-map",
+      "1:a:0",
+      "-c",
+      "copy",
+      "-movflags",
+      "+faststart",
+      target
+    ];
+    await runFfmpegDownload(args, target, options);
+    return { filePath: target, ms: Date.now() - startedAt };
+  } finally {
+    await Promise.all([
+      fs.rm(videoTemp, { force: true }).catch(() => undefined),
+      fs.rm(audioTemp, { force: true }).catch(() => undefined)
+    ]);
+  }
 }
 
 async function downloadRemoteMuxedVideo(url: string, fileName: string, options: AbortableOptions = {}) {
-  const target = path.join(os.tmpdir(), `style-library-${randomUUID()}-${fileName}`);
-  const args = [
-    "-hide_banner",
-    "-loglevel",
-    "error",
-    "-nostdin",
-    "-y",
-    "-rw_timeout",
-    "15000000",
-    ...buildFfmpegHeaderArgs(url),
-    "-i",
-    url,
-    "-map",
-    "0:v:0",
-    "-map",
-    "0:a:0?",
-    "-c",
-    "copy",
-    "-movflags",
-    "+faststart",
-    target
-  ];
-  return runFfmpegDownload(args, target, options);
+  const target = path.join(os.tmpdir(), `style-library-${randomUUID()}-${normalizeTemporaryFileName(fileName)}`);
+  const sourceTemp = `${target}.media`;
+  try {
+    throwIfAborted(options.signal);
+    const startedAt = Date.now();
+    await downloadPublicHttpMedia(url, sourceTemp, {
+      signal: options.signal,
+      headers: buildRemoteAssetRequestHeaders(url),
+      maxBytes: MAX_REMOTE_VIDEO_DOWNLOAD_BYTES
+    });
+    const args = [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-nostdin",
+      "-y",
+      "-protocol_whitelist",
+      "file,pipe",
+      "-i",
+      sourceTemp,
+      "-map",
+      "0:v:0",
+      "-map",
+      "0:a:0?",
+      "-c",
+      "copy",
+      "-movflags",
+      "+faststart",
+      target
+    ];
+    await runFfmpegDownload(args, target, options);
+    return { filePath: target, ms: Date.now() - startedAt };
+  } finally {
+    await fs.rm(sourceTemp, { force: true }).catch(() => undefined);
+  }
 }
 
 async function runFfmpegDownload(args: string[], target: string, options: AbortableOptions = {}) {
@@ -1931,42 +2095,6 @@ function ffmpegBin() {
 
 function isNoAudioStreamError(error: unknown) {
   return error instanceof Error && /matches no streams|stream map 'a:0'|does not contain any stream/i.test(error.message);
-}
-
-function buildFfmpegHeaderArgs(url: string) {
-  if (/bilibili|bilivideo|akamaized|upgcxcode/i.test(url)) {
-    return [
-      "-headers",
-      [
-        "Accept: */*",
-        "Accept-Language: zh-CN,zh;q=0.9,en;q=0.8",
-        "Origin: https://www.bilibili.com",
-        "Referer: https://www.bilibili.com/",
-        "Sec-Fetch-Dest: video",
-        "Sec-Fetch-Mode: no-cors",
-        "Sec-Fetch-Site: cross-site",
-        `User-Agent: ${browserUserAgent()}`,
-        ""
-      ].join("\r\n")
-    ];
-  }
-
-  if (!/douyinvod\.com/i.test(url)) return [];
-
-  return [
-    "-headers",
-    [
-      "Accept: */*",
-      "Accept-Language: zh-CN,zh;q=0.9,en;q=0.8",
-      "Origin: https://www.douyin.com",
-      "Referer: https://www.douyin.com/",
-      "Sec-Fetch-Dest: video",
-      "Sec-Fetch-Mode: no-cors",
-      "Sec-Fetch-Site: cross-site",
-      "User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36",
-      ""
-    ].join("\r\n")
-  ];
 }
 
 function describeFfmpegError(error: unknown) {

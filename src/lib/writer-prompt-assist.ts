@@ -12,7 +12,7 @@ export async function assistWriterPrompt(prompt: string, signal: AbortSignal): P
     { role: "user", content: "可以从价格贵或者体验反差大切入，中间放他的反应切片，少说点，爆点多点，按账号风格卡来" },
     { role: "assistant", content: "可以从价格高或体验反差大的角度切入，中间穿插他的反应切片。语言简短，突出爆点，并按账号风格卡输出。" },
     { role: "user", content: prompt }
-  ], undefined, { signal, maxOutputTokens: 2048, policy: "writer_prompt", retryTransientFailure: true });
+  ], undefined, { signal, maxOutputTokens: Math.min(8192, Math.max(2048, Math.ceil(prompt.length * 1.2))), policy: "writer_prompt", retryTransientFailure: true });
   const text = result.text.trim();
   if (!text || text.length > 12000) throw new Error("润色结果为空或过长，请重试；原要求已保留。");
   return { text };

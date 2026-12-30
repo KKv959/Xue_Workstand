@@ -9,6 +9,7 @@ import {
 import { platforms } from "@/lib/types";
 import { deleteDouyinHotlistGroup, saveDouyinHotlistGroup } from "@/lib/storage/douyin-hotlist";
 
+export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 const getSchema = z.object({

@@ -3,6 +3,8 @@ import { getGrossMarginProjectMonth, parseWecomProjectSheet } from "../gross-mar
 import { fetchWecomSheetContent } from "../wecom-account-source";
 import { shortHash } from "../utils";
 import type { GrossMarginProjectOrder, GrossMarginProjectSource } from "../types";
+import { mapWithConcurrency } from "../concurrency";
+import { createFileStatCache, type FileStatCache } from "./file-cache";
 import { libraryRoot, normalizeStorageSegment } from "./core";
 import { readJsonFile, storageFs as fs, writeJsonFile } from "./fs";
 import { withMutationLock } from "./mutation-lock";
@@ -11,8 +13,10 @@ import { parseStoredRecord, versionStoredRecord } from "./schemas";
 const defaultProjectSheetUrl = "https://doc.weixin.qq.com/sheet/e3_AZAA8QaHAAg6TaNa0YvQVyENOHn13?scode=ABQA4wclAAsf9prvNyAFQA1AYcAE4";
 const globalProjectSync = globalThis as typeof globalThis & {
   __styleWorkbenchGrossMarginProjectSyncQueues?: Map<string, Promise<unknown>>;
+  __styleWorkbenchGrossMarginProjectOrderCache?: FileStatCache<GrossMarginProjectOrder[]>;
 };
 const syncQueues = globalProjectSync.__styleWorkbenchGrossMarginProjectSyncQueues ||= new Map<string, Promise<unknown>>();
+const projectOrderCache = globalProjectSync.__styleWorkbenchGrossMarginProjectOrderCache ??= createFileStatCache<GrossMarginProjectOrder[]>(120);
 
 function sourceUrl() { return process.env.WECOM_PROJECT_SHEET_URL?.trim() || defaultProjectSheetUrl; }
 function cachePath(month: string, url: string) {
@@ -38,16 +42,20 @@ export async function getAllCachedGrossMarginProjectOrders(): Promise<GrossMargi
     return [];
   }
   const jsonFiles = files.filter((file) => file.endsWith(".json")).sort((left, right) => right.localeCompare(left));
-  const sources = await Promise.all(jsonFiles.map(async (file) => {
-    const target = path.join(dir, file);
-    const raw = await readJsonFile<unknown>(target).catch(() => null);
-    if (raw === null) return [];
-    try {
-      return parseStoredRecord<GrossMarginProjectSource>(target, raw, "gross-margin-project-cache").orders;
-    } catch {
-      return [];
-    }
-  }));
+  const targets = jsonFiles.map((file) => path.join(dir, file));
+  projectOrderCache.pruneWithin(`${dir}${path.sep}`, new Set(targets));
+  const sources = await mapWithConcurrency(targets, 8, async (target) => {
+    const cached = await projectOrderCache.read(target, async () => {
+      const raw = await readJsonFile<unknown>(target).catch(() => null);
+      if (raw === null) return null;
+      try {
+        return parseStoredRecord<GrossMarginProjectSource>(target, raw, "gross-margin-project-cache").orders;
+      } catch {
+        return null;
+      }
+    });
+    return cached || [];
+  });
   return sources.flat();
 }
 

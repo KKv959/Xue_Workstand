@@ -5,6 +5,7 @@ import {
   WRITE_COPY_REASONING_EFFORT
 } from "@/lib/ai";
 import { apiError, parseJsonBody } from "@/lib/api-route";
+import { withActiveRequestAdmission } from "@/lib/service-transition";
 import { saveDraft } from "@/lib/storage";
 import { createNdjsonStream } from "@/lib/streaming";
 import { platforms, type AccountDraftInput, type DraftChatMessage } from "@/lib/types";
@@ -33,7 +34,7 @@ export async function POST(request: Request) {
   try {
     const input = await parseJsonBody(request, writeChatRequestSchema);
 
-    const stream = createNdjsonStream(async (emit, signal) => {
+    const stream = createNdjsonStream(async (emit, signal) => withActiveRequestAdmission(async () => {
       emit({
         type: "stage",
         stage: "prepare",
@@ -117,7 +118,7 @@ export async function POST(request: Request) {
           lengthProfile: prepared.lengthProfile ?? null
         }
       });
-    }, { signal: request.signal });
+    }), { signal: request.signal });
 
     return new Response(stream, {
       headers: {

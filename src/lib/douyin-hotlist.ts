@@ -450,8 +450,14 @@ async function saveDouyinHotlistRefreshResult(
   }
 
   const saved = await withDouyinHotlistMutationLock(async () => {
+    // 刷新途中若该账号已被移出关注列表，不再重新创建目录留下孤儿文件。
+    const currentWatchlist = await readDouyinHotlistWatchlist();
+    if (!currentWatchlist.accountIds.includes(account.id)) {
+      return null;
+    }
     const inferredAvatarUrl = account.avatarUrl || inferAccountAvatarFromCollectedData(videos, options.raw);
     const updatedAccount = await upsertDouyinHotlistAccount({
+      slug: account.slug,
       platform: account.platform,
       name: account.name,
       uid: account.uid,
@@ -462,6 +468,18 @@ async function saveDouyinHotlistRefreshResult(
     const writeResult = await saveDouyinHotlistVideos(updatedAccount, videos);
     return { account: updatedAccount, ...writeResult };
   });
+  if (!saved) {
+    return {
+      accountId: account.id,
+      mode: options.mode,
+      name: account.name,
+      rawCount,
+      retried: options.retried || undefined,
+      retryReason: options.retryReason,
+      savedCount: 0,
+      status: "unchanged"
+    };
+  }
   return {
     accountId: saved.account.id,
     mode: options.mode,

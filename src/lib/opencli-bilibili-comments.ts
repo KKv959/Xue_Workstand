@@ -60,6 +60,34 @@ function readJsonScript(url: string) {
 }
 
 const BILIBILI_COUNT_PAGE_CONCURRENCY = 3;
+const BILIBILI_WBI_CACHE_TTL_MS = 10 * 60_000;
+const BILIBILI_AID_CACHE_TTL_MS = 30 * 60_000;
+const globalBilibiliCommentCache = globalThis as typeof globalThis & {
+  __bilibiliWbiKeyCache?: { expiresAt: number; imgKey: string; subKey: string } | null;
+  __bilibiliAidCache?: Map<string, { expiresAt: number; aid: string }>;
+};
+const bilibiliAidCache = globalBilibiliCommentCache.__bilibiliAidCache ??= new Map();
+
+function cacheBilibiliAid(bvid: string, aid: string) {
+  if (!bvid || !/^\d+$/.test(aid)) return;
+  bilibiliAidCache.delete(bvid);
+  bilibiliAidCache.set(bvid, { expiresAt: Date.now() + BILIBILI_AID_CACHE_TTL_MS, aid });
+  while (bilibiliAidCache.size > 500) {
+    const oldest = bilibiliAidCache.keys().next().value;
+    if (!oldest) break;
+    bilibiliAidCache.delete(oldest);
+  }
+}
+
+function getCachedBilibiliAid(bvid: string): string | null {
+  const entry = bilibiliAidCache.get(bvid);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    bilibiliAidCache.delete(bvid);
+    return null;
+  }
+  return entry.aid;
+}
 const countRowsSchema = z.array(z.object({ bvid: z.string(), value: z.unknown().optional(), error: z.string().optional() }));
 
 function readViewCountsScript(bvids: string[]) {
@@ -101,7 +129,10 @@ export async function getBilibiliSourceCommentCounts(bvids: string[], signal?: A
         continue;
       }
       try {
-        const view = z.object({ stat: z.object({ reply: z.number().int().nonnegative() }) }).safeParse(apiData(row.value));
+        const view = z.object({ aid: z.union([z.string(), z.number()]).optional(), stat: z.object({ reply: z.number().int().nonnegative() }) }).safeParse(apiData(row.value));
+        if (view.success && view.data.aid !== undefined) {
+          cacheBilibiliAid(row.bvid, String(view.data.aid));
+        }
         counts.set(row.bvid, view.success ? view.data.stat.reply : undefined);
       } catch (error) {
         counts.set(row.bvid, error instanceof Error ? error : new Error(String(error)));
@@ -130,11 +161,25 @@ export async function getBilibiliExpandedComments(bvid: string, limit: number, s
         if (needsSession(retried)) throw new Error("B站评论浏览器会话不匹配，请重试。");
         return retried;
       };
-      const nav = z.object({ isLogin: z.boolean(), wbi_img: z.object({ img_url: z.string(), sub_url: z.string() }) }).safeParse(apiData(await read("https://api.bilibili.com/x/web-interface/nav")));
-      if (!nav.success || !nav.data.isLogin) throw new Error("B站登录不可用，请在 Chrome 登录后重试评论采集。");
-      const view = z.object({ aid: z.union([z.string(), z.number()]) }).safeParse(apiData(await read(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`)));
-      if (!view.success) throw new Error("B站未返回评论所需的视频 aid。");
       const key = (url: string) => url.split("/").pop()?.split(".")[0] || "";
+      let wbi = globalBilibiliCommentCache.__bilibiliWbiKeyCache;
+      if (!wbi || wbi.expiresAt <= Date.now()) {
+        const nav = z.object({ isLogin: z.boolean(), wbi_img: z.object({ img_url: z.string(), sub_url: z.string() }) }).safeParse(apiData(await read("https://api.bilibili.com/x/web-interface/nav")));
+        if (!nav.success || !nav.data.isLogin) throw new Error("B站登录不可用，请在 Chrome 登录后重试评论采集。");
+        wbi = {
+          expiresAt: Date.now() + BILIBILI_WBI_CACHE_TTL_MS,
+          imgKey: key(nav.data.wbi_img.img_url),
+          subKey: key(nav.data.wbi_img.sub_url)
+        };
+        globalBilibiliCommentCache.__bilibiliWbiKeyCache = wbi;
+      }
+      let aid = getCachedBilibiliAid(bvid);
+      if (!aid) {
+        const view = z.object({ aid: z.union([z.string(), z.number()]) }).safeParse(apiData(await read(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`)));
+        if (!view.success) throw new Error("B站未返回评论所需的视频 aid。");
+        aid = String(view.data.aid);
+        cacheBilibiliAid(bvid, aid);
+      }
       const rows: BilibiliCommentSample[] = [];
       const seenIds = new Set<string>();
       const cursors = new Set<number>();
@@ -147,7 +192,7 @@ export async function getBilibiliExpandedComments(bvid: string, limit: number, s
         const wait = Math.max(0, COMMENT_PAGE_INTERVAL_MS - (Date.now() - lastRequestAt));
         if (wait) await delay(wait, undefined, { signal });
         lastRequestAt = Date.now();
-        const parsed = parseBilibiliCommentPage(await read(signBilibiliCommentUrl(String(view.data.aid), key(nav.data.wbi_img.img_url), key(nav.data.wbi_img.sub_url), next)), page === 0);
+        const parsed = parseBilibiliCommentPage(await read(signBilibiliCommentUrl(aid, wbi.imgKey, wbi.subKey, next)), page === 0);
         const before = rows.length;
         for (const row of parsed.rows) {
           const id = row.rpid_str || String(row.rpid || "");

@@ -1,7 +1,5 @@
 import { syncMustFire } from "./gross-margin-must-fire";
 import { withJobAdmission } from "./service-transition";
-import { runTrendRadarNative } from "./trendradar-native";
-import { trendRadarSettingsSchema } from "./trendradar-native-types";
 import { assistImagePrompt } from "./image-prompt-assist";
 import { generateImages } from "./image-generation";
 import { randomUUID } from "crypto";
@@ -41,7 +39,7 @@ import { withMutationLock } from "./storage/mutation-lock";
 import { parseStoredRecord, STORAGE_SCHEMA_VERSION } from "./storage/schemas";
 import { mapWithConcurrency } from "./concurrency";
 import { startJobSchema } from "./job-validation";
-import { isActiveJob, isTerminalJob, selectJobList } from "./job-sync";
+import { isActiveJob, isRetiredJobKind, isTerminalJob, selectJobList } from "./job-sync";
 import { transcribeLinkSource, transcribeVideo } from "./transcription";
 import {
   BatchTranscribeResult,
@@ -94,9 +92,56 @@ type JobSummaryCache = {
   byId: Map<string, JobSummaryRead>;
 };
 
+type JobFileStatEntry = {
+  ino?: number;
+  mtimeMs: number;
+  ctimeMs?: number;
+  size: number;
+  value: JobSummaryRead;
+};
+
 const globalJobs = globalThis as typeof globalThis & {
   __styleWorkbenchJobs?: JobRuntime;
+  __styleWorkbenchJobSummaryFileCache?: Map<string, JobFileStatEntry>;
 };
+const jobSummaryFileCache = globalJobs.__styleWorkbenchJobSummaryFileCache ??= new Map<string, JobFileStatEntry>();
+
+async function readCachedJobSummary(target: string): Promise<JobSummaryRead | null> {
+  const stat = await fs.stat(target).catch(() => null);
+  if (!stat) {
+    jobSummaryFileCache.delete(target);
+    return null;
+  }
+  const cached = jobSummaryFileCache.get(target);
+  if (
+    cached &&
+    cached.ino === stat.ino &&
+    cached.mtimeMs === stat.mtimeMs &&
+    cached.ctimeMs === stat.ctimeMs &&
+    cached.size === stat.size
+  ) {
+    jobSummaryFileCache.delete(target);
+    jobSummaryFileCache.set(target, cached);
+    return cached.value;
+  }
+  const value = await readJobSummary(target);
+  if (!value) {
+    jobSummaryFileCache.delete(target);
+    return null;
+  }
+  if (jobSummaryFileCache.size >= 1500 && !jobSummaryFileCache.has(target)) {
+    const oldest = jobSummaryFileCache.keys().next().value;
+    if (oldest) jobSummaryFileCache.delete(oldest);
+  }
+  jobSummaryFileCache.set(target, {
+    ino: stat.ino,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    size: stat.size,
+    value
+  });
+  return value;
+}
 
 const runtime = (() => {
   const existing = globalJobs.__styleWorkbenchJobs;
@@ -222,6 +267,7 @@ function trimRuntimeRecords() {
 async function writeJob(job: JobRecord, options: PatchJobOptions = {}) {
   const target = jobJsonPath(job.id);
   const shouldPersist = options.persist !== false;
+  const previousRecord = runtime.records.get(job.id);
   let recordForMemory = job;
   if (shouldPersist) {
     job = { ...parseStoredRecord<JobRecord>(target, job, "job"), schemaVersion: STORAGE_SCHEMA_VERSION };
@@ -235,7 +281,24 @@ async function writeJob(job: JobRecord, options: PatchJobOptions = {}) {
   runtime.records.delete(job.id);
   runtime.records.set(job.id, recordForMemory);
   if (isTerminalJob(recordForMemory)) trimRuntimeRecords();
-  recordJobChange(job.id);
+  // 流式 partialText 仅在任务详情页消费，列表摘要未变时不向增量游标刷屏，避免挤爆 changeLog 触发客户端全量 reset。
+  if (shouldPersist || !previousRecord || !isSameJobListSummary(previousRecord, recordForMemory)) {
+    recordJobChange(job.id);
+  }
+}
+
+function isSameJobListSummary(previous: JobRecord, next: JobRecord) {
+  return (
+    previous.status === next.status &&
+    previous.stage === next.stage &&
+    previous.progress === next.progress &&
+    previous.message === next.message &&
+    previous.error === next.error &&
+    previous.dataRevision === next.dataRevision &&
+    previous.completedAt === next.completedAt &&
+    Boolean(previous.partialText) === Boolean(next.partialText) &&
+    (typeof previous.result !== "undefined") === (typeof next.result !== "undefined")
+  );
 }
 
 async function patchJob(jobId: string, patch: Partial<JobRecord>, options: PatchJobOptions = {}) {
@@ -360,10 +423,14 @@ async function listJobSummariesFromDisk() {
   }
 
   const targets = new Set(jsonFiles.map((file) => path.join(dir, file)));
+  const dirPrefix = `${dir}${path.sep}`;
+  for (const key of jobSummaryFileCache.keys()) {
+    if (key.startsWith(dirPrefix) && !targets.has(key)) jobSummaryFileCache.delete(key);
+  }
   for (const key of runtime.readErrors.keys()) {
     if (path.dirname(key) === dir && !targets.has(key)) runtime.readErrors.delete(key);
   }
-  const summaries = await mapWithConcurrency([...targets], 6, readJobSummary);
+  const summaries = await mapWithConcurrency([...targets], 8, readCachedJobSummary);
   const byId = new Map<string, JobSummaryRead>();
   for (const summary of summaries) {
     if (summary) byId.set(summary.id, summary);
@@ -409,12 +476,12 @@ async function recoverStaleDiskJobs(jobs: JobSummaryRead[]) {
       try {
         job = await readJobRecord(summary.filePath);
         if (!job || isTerminalJob(job) || runtime.active.has(job.id)) return;
-        input = job.kind === "project-style" || job.kind === "image-cover" ? null : await readJobPayload(job.id, job.kind);
+        input = isRetiredJobKind(job.kind) ? null : await readJobPayload(job.id, job.kind);
       } catch (error) {
         runtime.readErrors.set(jobPayloadPath(summary.id), `任务 ${summary.id} 未恢复：${error instanceof Error ? error.message : "读取恢复参数失败，请检查素材库。"}`);
         return;
       }
-      const removedFeature = job.kind === "project-style" || job.kind === "image-cover";
+      const removedFeature = isRetiredJobKind(job.kind);
       const legacyBatch = input?.kind === "batch-transcribe" && !input.input.videoIds &&
         (job.status === "running" || (job.attempt || 0) > 0);
       if (input && isResumableJobKind(job.kind, input) && !legacyBatch) {
@@ -436,7 +503,7 @@ async function recoverStaleDiskJobs(jobs: JobSummaryRead[]) {
         status: "interrupted",
         progress: job.progress || 0,
         message: removedFeature ? "该功能已移除，历史任务已中断，已保存资料仍保留。" : legacyBatch ? "旧版批量任务缺少固定候选，已中断，请确认范围后重新发起。" : input ? "服务重启后任务已中断，可从任务中心重试。" : "服务重启后任务已中断，且缺少恢复参数。",
-        error: removedFeature ? "项目写作与草稿封面功能已移除，无法继续此任务。" : legacyBatch ? "缺少原批次候选，无法安全自动恢复。" : input ? "任务已中断，可重试。" : "任务恢复参数缺失，请重新发起。",
+        error: removedFeature ? "该功能已移除，无法继续此任务。" : legacyBatch ? "缺少原批次候选，无法安全自动恢复。" : input ? "任务已中断，可重试。" : "任务恢复参数缺失，请重新发起。",
         updatedAt: interruptedAt,
         completedAt: interruptedAt
       });
@@ -539,7 +606,9 @@ export async function getJob(jobId: string) {
   const job = await readJobRecord(jobJsonPath(jobId));
   if (!job) throw Object.assign(new Error("找不到任务记录"), { statusCode: 404 });
   assertJobKindAllowedForAppMode(job.kind);
+  runtime.records.delete(job.id);
   runtime.records.set(job.id, job);
+  if (isTerminalJob(job)) trimRuntimeRecords();
   return withJobRecoveryError(job);
 }
 
@@ -649,8 +718,6 @@ async function runJob(jobId: string, input: JobStartInput) {
       await runSingleVideoTranscribeJob(jobId, input);
     } else if (input.kind === "publish-copy") {
       await runPublishCopyJob(jobId, input);
-    } else if (input.kind === "hotspot-refresh") {
-      await runHotspotRefreshJob(jobId, input);
     } else if (input.kind === "gross-margin-refresh") {
       await runGrossMarginRefreshJob(jobId, input);
     } else {
@@ -855,29 +922,37 @@ async function runWriteCopyJob(jobId: string, start: Extract<JobStartInput, { ki
 
 async function runWriteBatchRevisionJob(jobId: string, start: Extract<JobStartInput, { kind: "write-copy" }>) {
   const targets = start.input.revisionTargets || [];
+  const shouldSave = start.input.save !== false;
   const batch: WriteBatchResult = { kind: "write-batch", results: [], failures: [] };
-  for (const [index, target] of targets.entries()) {
+  let finishedCount = 0;
+  await patchJob(jobId, { stage: "generate", message: `正在并行修改 ${targets.length} 篇稿件`, progress: 12 });
+  await mapWithConcurrency(targets, 3, async (target) => {
     throwIfCancelled(jobId);
     const { draft } = await resolveDraft(target.parentDraftId);
     const styleReference = draft.targetType === "project"
       ? { targetType: "project" as const, projectId: draft.projectId, projectName: draft.projectName }
       : { targetType: "account" as const, platform: draft.platform, accountId: draft.accountId, accountName: draft.accountName };
     const styleTitle = draft.targetType === "project" ? draft.projectName : draft.accountName;
-    await patchJob(jobId, { stage: "generate", message: `正在修改 ${index + 1}/${targets.length} · ${styleTitle}`, progress: 10 + Math.floor(index / targets.length * 80) });
     try {
       const prepared = await prepareWriteCopyContext({ ...start.input, ...target, revisionScope: "full", selectedText: undefined }, { signal: getJobAbortSignal(jobId) });
       const result = await streamResponseTextWithFallback({ policy: "writer_revise", messages: prepared.messages,
         reasoningEffort: WRITE_COPY_REASONING_EFFORT, signal: getJobAbortSignal(jobId), onDelta() {},
         async onRetry(message) { await patchTransientJob(jobId, { stage: "generate", message: `${styleTitle}：${message}` }); } });
       throwIfCancelled(jobId);
-      const completed = await completePreparedWriteCopy({ prepared, result, save: true, signal: getJobAbortSignal(jobId) });
+      const completed = await completePreparedWriteCopy({ prepared, result, save: shouldSave, signal: getJobAbortSignal(jobId) });
       batch.results.push({ ...completed, styleKey: target.parentDraftId, styleTitle, styleReference });
-      await patchJobWithDataChange(jobId, { result: { ...batch }, message: `已保存 ${batch.results.length}/${targets.length} 篇新版本` }, { resource: "drafts" });
+      finishedCount += 1;
+      await patchJobWithDataChange(jobId, {
+        result: { ...batch, results: [...batch.results], failures: [...batch.failures] },
+        progress: Math.min(92, 12 + Math.floor((finishedCount / Math.max(1, targets.length)) * 80)),
+        message: `${shouldSave ? "已保存" : "已完成"} ${batch.results.length}/${targets.length} 篇新版本`
+      }, { resource: "drafts" });
     } catch (error) {
       if (isCancelledJobError(error, getJobAbortSignal(jobId), jobId)) throw error;
+      finishedCount += 1;
       batch.failures.push({ styleKey: target.parentDraftId, styleTitle, styleReference, error: error instanceof Error ? error.message : "修改失败" });
     }
-  }
+  });
   if (!batch.results.length) throw new Error(batch.failures.map(item => `${item.styleTitle}：${item.error}`).join("；") || "没有可修改的稿件");
   await completeJob(jobId, { result: batch, message: `已修改 ${batch.results.length} 篇${batch.failures.length ? `，${batch.failures.length} 篇失败` : ""}`, resultRef: writeResultRef(batch) });
 }
@@ -1275,7 +1350,7 @@ async function runSingleVideoTranscribeJob(jobId: string, start: Extract<JobStar
   });
   const result = await transcribeLinkSource({
     ...start.input,
-    analyzeVideo: true,
+    analyzeVideo: false,
     signal: getJobAbortSignal(jobId)
   });
   throwIfCancelled(jobId);
@@ -1298,22 +1373,6 @@ async function runPublishCopyJob(jobId: string, start: Extract<JobStartInput, { 
     message: `已生成 ${result.candidates.length} 组标题和发布文案`,
     result,
     resultRef: { href: start.href || "/tools", label: "查看工具台" }
-  });
-}
-
-async function runHotspotRefreshJob(jobId: string, start: Extract<JobStartInput, { kind: "hotspot-refresh" }>) {
-  if (start.input.retryReport || start.input.continueAnalysis || start.input.trendRadarIds) {
-    throw new Error("热点雷达已切换为 TrendRadar 原生报告，请回到热点雷达重新生成报告，旧选题批次不能续跑");
-  }
-  const result = await runTrendRadarNative(start.input.native || trendRadarSettingsSchema.parse({}), {
-    signal: getJobAbortSignal(jobId),
-    onProgress: progress => patchTransientJob(jobId, progress).then(() => undefined),
-  });
-  await patchJobWithDataChange(jobId, { stage: "saved", progress: 98, message: "TrendRadar 原生报告已保存" }, { resource: "hotspots" });
-  throwIfCancelled(jobId);
-  await completeJob(jobId, {
-    message: `TrendRadar 报告完成：分析 ${result.counts.analyzed} 条资讯${result.warnings.length ? `，${result.warnings.length} 项来源或分析提示` : ""}`,
-    result, resultRef: { href: "/hotspots?view=topics", label: "查看 TrendRadar 报告" }
   });
 }
 
@@ -1365,7 +1424,11 @@ async function runGrossMarginRefreshJob(jobId: string, start: Extract<JobStartIn
   const failed = records.filter((record) => record.status === "failed").length;
   await completeJob(jobId, {
     message: `监控刷新完成：${records.length - failed} 条成功，${failed} 条失败`,
-    result: { records },
+    result: {
+      count: records.length,
+      failedCount: failed,
+      recordIds: records.map((record) => record.id)
+    },
     resultRef: { href: start.href || "/gross-margin/monitor", label: "查看数据监控" }
   });
 }
@@ -1417,6 +1480,7 @@ export async function cancelJob(jobId: string) {
 export async function retryJob(jobId: string) {
   await ensureInitialized();
   const current = await getJob(jobId);
+  if (isRetiredJobKind(current.kind)) throw new Error("该功能已移除，无法重试此任务。");
   if (current.recoveryError) throw new Error(current.recoveryError);
   if (!isTerminalJob(current)) throw new Error("任务仍在运行，无法重试");
   const input = await readJobPayload(jobId, current.kind);
@@ -1499,7 +1563,6 @@ function defaultJobTitle(input: JobStartInput) {
   if (input.kind === "collect-account") return "采集账号";
   if (input.kind === "single-video-transcribe") return "提取单条视频文案";
   if (input.kind === "publish-copy") return "生成标题与发布文案";
-  if (input.kind === "hotspot-refresh") return input.input.trendRadarIds ? "分析 TrendRadar 候选" : input.input.continueAnalysis ? "继续分析热点" : input.input.retryReport ? "重试热点日报" : "刷新热点雷达";
   if (input.kind === "gross-margin-refresh") return input.input.syncMustFire ? "同步必火投放" : input.input.syncProjects ? "同步当月项目报价" : "批量刷新数据监控";
   if (input.input.sourceType === "record") return "补齐评论素材";
   return "生成评论素材";
@@ -1527,8 +1590,15 @@ function defaultInputSummary(input: JobStartInput) {
   if (input.kind === "collect-account") return `${input.input.platform === "bilibili" ? "B站" : "抖音"} · ${input.input.name}`;
   if (input.kind === "single-video-transcribe") return input.input.titleHint || input.input.url;
   if (input.kind === "publish-copy") return input.input.topicHint || input.input.sourceText.slice(0, 42);
-  if (input.kind === "hotspot-refresh") return input.input.trendRadarIds ? `${input.input.trendRadarIds.length} 条 TrendRadar 候选` : input.input.continueAnalysis ? "已采集资讯中的未完成候选" : input.input.retryReport ? "已完成选题池" : "全量热点来源";
-  if (input.kind === "gross-margin-refresh") return input.input.syncProjects ? "企业微信当月项目表" : input.input.recordIds?.length ? `${input.input.recordIds.length} 条记录` : "全部监控记录";
+  if (input.kind === "gross-margin-refresh") {
+    return input.input.syncMustFire
+      ? "企业微信必火投放表"
+      : input.input.syncProjects
+        ? "企业微信当月项目表"
+        : input.input.recordIds?.length
+          ? `${input.input.recordIds.length} 条记录`
+          : "全部监控记录";
+  }
   if (input.input.sourceType === "draft") return "从草稿生成";
   if (input.input.sourceType === "url") return "从链接生成";
   if (input.input.sourceType === "record") return "补齐已有评论";
@@ -1587,11 +1657,13 @@ function defaultJobScope(input: JobStartInput): JobScope {
   if (input.kind === "publish-copy") {
     return compactJobScope({ targetType: "text", sourceKey: shortHash(input.input.sourceText) });
   }
-  if (input.kind === "hotspot-refresh") {
-    return compactJobScope({ targetType: "hotspot", sourceKey: "all" });
-  }
   if (input.kind === "gross-margin-refresh") {
-    return compactJobScope({ targetType: "gross-margin", sourceKey: shortHash(input.input.syncProjects ? "project-orders" : (input.input.recordIds || ["all"]).join(",")) });
+    const scopeKey = input.input.syncMustFire
+      ? "must-fire"
+      : input.input.syncProjects
+        ? "project-orders"
+        : (input.input.recordIds || ["all"]).join(",");
+    return compactJobScope({ targetType: "gross-margin", sourceKey: shortHash(scopeKey) });
   }
   if (input.input.sourceType === "draft") {
     return compactJobScope({

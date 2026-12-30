@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { apiJson, parseJsonBody } from "@/lib/api-route";
-import { deleteDrafts, getDraftSummaries, resolveDraft, saveDraft, updateDraftTitle } from "@/lib/storage";
+import { mapWithConcurrency } from "@/lib/concurrency";
+import { deleteDrafts, getDraftSummaries, readDraftByLocation, resolveDraft, saveDraft, updateDraftTitle } from "@/lib/storage";
 import { platforms } from "@/lib/types";
 import { writerContextSchema } from "@/lib/writer-context";
 import { getJob, listJobSummaries } from "@/lib/jobs";
@@ -55,19 +56,26 @@ const draftContextFields = {
   }).optional()
 };
 
+const draftChatMessageSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  content: z.string().max(120_000),
+  createdAt: z.string().optional()
+});
+
 const accountDraftSchema = z.object({
   targetType: z.literal("account").optional(),
   platform: z.enum(platforms),
   accountId: z.string().min(1),
   accountName: z.string().min(1),
-  title: z.string().min(1),
+  title: z.string().min(1).max(300),
   mode: z.enum(["topic", "rewrite"]),
-  prompt: z.string().min(1),
-  originalSourceInput: z.string().optional(),
-  input: z.string().optional(),
-  supportDocLinks: z.string().optional(),
+  prompt: z.string().min(1).max(120_000),
+  originalSourceInput: z.string().max(200_000).optional(),
+  input: z.string().max(200_000).optional(),
+  supportDocLinks: z.string().max(30_000).optional(),
+  chatMessages: z.array(draftChatMessageSchema).max(100).optional(),
   ...draftContextFields,
-  content: z.string().min(1),
+  content: z.string().min(1).max(200_000),
   assets: disallowedDraftAssetsSchema,
   styleRef: z.object({
     platform: z.enum(platforms),
@@ -115,7 +123,8 @@ export async function GET(request: Request) {
       const draft = (await resolveDraft(draftId)).draft;
       if (params.get("includeBatch") !== "1") return { draft };
       let sessions: string[] = [];
-      if (!draft.version?.batchId) {
+      const isChatDraft = Boolean(draft.version?.sessionId?.startsWith("chat-")) || Boolean(draft.chatMessages?.length);
+      if (!draft.version?.batchId && !isChatDraft) {
         const summaries = await listJobSummaries({ all: true });
         for (const summary of summaries) {
           if (summary.kind !== "write-copy" || !summary.hasResult) continue;
@@ -126,9 +135,10 @@ export async function GET(request: Request) {
         }
       }
       const summaries = selectWriterBatchDrafts(draft, await getDraftSummaries(), sessions);
-      const batch = [];
-      // Keep filesystem reads bounded even for unusually large historical batches.
-      for (const summary of summaries) batch.push(summary.id === draft.id ? draft : (await resolveDraft(summary.id)).draft);
+      // 复用摘要里的目标路径直接并发读取，避免每篇全盘扫目录。
+      const batch = await mapWithConcurrency(summaries, 8, async (summary) =>
+        summary.id === draft.id ? draft : (await readDraftByLocation(summary)).draft
+      );
       return { draft, batch };
     }
     return { drafts: await getDraftSummaries() };

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { fetch as undiciFetch, FormData } from "undici";
 import { chatDispatcher } from "./model-runtime";
+import { assertPublicHttpUrl, fetchPublicHttpBuffer } from "./public-http-url";
 
 type ImageServiceErrorKind = "auth" | "quota" | "rate_limit" | "model_unavailable" | "request" | "server";
 
@@ -32,10 +33,16 @@ const profileSchema = z.array(z.object({
   resolution: z.enum(["1080p", "2k", "4k"]).default("1080p"),
   label: z.string().min(1), model: z.string().min(1), baseUrl: z.string().url(), apiKey: z.string().min(1), proxyUrl: z.string().optional()
 }));
+let cachedImageProfilesRaw: string | undefined;
+let cachedImageProfiles: z.infer<typeof profileSchema> = [];
 function imageProfiles() {
+  const raw = process.env.IMAGE_PROFILES || "[]";
+  if (cachedImageProfilesRaw === raw) return cachedImageProfiles;
   try {
-    const profiles = profileSchema.parse(JSON.parse(process.env.IMAGE_PROFILES || "[]"));
+    const profiles = profileSchema.parse(JSON.parse(raw));
     if (new Set(profiles.map((p) => p.id)).size !== profiles.length) throw new Error();
+    cachedImageProfilesRaw = raw;
+    cachedImageProfiles = profiles;
     return profiles;
   } catch { throw new Error("IMAGE_PROFILES 配置格式无效，请检查模型 ID、地址和密钥配置。"); }
 }
@@ -93,11 +100,43 @@ export async function callImageApi(input: {
     if (first?.url) {
       const url = new URL(first.url);
       if (!/^https?:$/.test(url.protocol)) throw new Error("图片服务返回的下载地址无效。");
-      const remote = await undiciFetch(url, { signal, dispatcher });
-      if (!remote.ok) { await remote.body?.cancel(); throw new Error(`下载生成图片失败（${remote.status}），请检查中转服务。`); }
-      const bytes = Buffer.from(await remote.arrayBuffer());
-      if (bytes.length > 40 * 1024 * 1024) throw new Error("模型返回图片超过 40MB，请降低图片尺寸。");
-      return bytes;
+      if (input.config.proxyUrl) {
+        // 使用代理时仍先校验非本机/内网地址并流式限额，避免 SSRF 或 OOM。
+        await assertPublicHttpUrl(url.href);
+        const remote = await undiciFetch(url, { signal, dispatcher, redirect: "error" });
+        if (!remote.ok) { await remote.body?.cancel(); throw new Error(`下载生成图片失败（${remote.status}），请检查中转服务。`); }
+        const contentLength = Number(remote.headers.get("content-length"));
+        if (Number.isFinite(contentLength) && contentLength > 40 * 1024 * 1024) {
+          await remote.body?.cancel();
+          throw new Error("模型返回图片超过 40MB，请降低图片尺寸。");
+        }
+        const reader = remote.body?.getReader();
+        if (!reader) throw new Error("图片服务返回空下载流。");
+        const chunks: Uint8Array[] = [];
+        let total = 0;
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value) continue;
+            total += value.byteLength;
+            if (total > 40 * 1024 * 1024) {
+              await reader.cancel().catch(() => undefined);
+              throw new Error("模型返回图片超过 40MB，请降低图片尺寸。");
+            }
+            chunks.push(value);
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        return Buffer.concat(chunks, total);
+      }
+      const fetched = await fetchPublicHttpBuffer(url.href, {
+        signal,
+        maxBytes: 40 * 1024 * 1024,
+        tooLargeMessage: "模型返回图片超过 40MB，请降低图片尺寸。"
+      });
+      return fetched.buffer;
     }
     throw new Error("图片模型没有返回可保存的图片，请检查中转服务响应。");
   } catch (error) {

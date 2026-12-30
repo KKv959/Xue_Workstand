@@ -1,5 +1,6 @@
 import { createHash } from "crypto";
 import path from "path";
+import { fetchBilibiliHttp } from "./bilibili-http";
 import { normalizeGrossMarginAccountName } from "./gross-margin-account-names";
 import { getBilibiliVideoAuthorAvatarByUrl } from "./opencli-bilibili";
 import { libraryRoot, normalizeStorageSegment } from "./storage/core";
@@ -15,9 +16,9 @@ let active = 0;
 // Optional binary caches do not change monitor records or their revisions.
 // Normalized aliases share one file; a missing cache is populated lazily once.
 export async function getGrossMarginMonitorAvatar(record: GrossMarginMonitorRecord, signal?: AbortSignal) {
-  if (record.platform !== "bilibili") throw Object.assign(new Error("此账号不支持 B站头像。"), { status: 400 });
+  if (record.platform !== "bilibili") throw Object.assign(new Error("此账号不支持 B站头像。"), { statusCode: 400 });
   if (signal?.aborted) {
-    throw new Error(`加载账号头像失败，请刷新页面重试。${signal.reason instanceof Error ? signal.reason.message : "请求已取消"}`);
+    throw Object.assign(new Error(`加载账号头像失败，请刷新页面重试。${signal.reason instanceof Error ? signal.reason.message : "请求已取消"}`), { name: "AbortError" });
   }
   const name = normalizeGrossMarginAccountName(record.accountName) || record.videoKey;
   const key = normalizeStorageSegment(createHash("sha256").update(`bilibili:${name}`).digest("hex"), "头像缓存 ID");
@@ -38,7 +39,11 @@ export async function getGrossMarginMonitorAvatar(record: GrossMarginMonitorReco
     }
     return { bytes, contentType: `image/${detectImageFormat(bytes)}` };
   } catch (error) {
-    throw new Error(`加载账号头像失败，请刷新页面重试。${error instanceof Error ? error.message : "请检查网络和素材库目录权限。"}`);
+    const statusCode = error && typeof error === "object" && "statusCode" in error && typeof error.statusCode === "number"
+      ? error.statusCode
+      : undefined;
+    const message = `加载账号头像失败，请刷新页面重试。${error instanceof Error ? error.message : "请检查网络和素材库目录权限。"}`;
+    throw Object.assign(new Error(message), statusCode ? { statusCode } : {});
   }
 }
 
@@ -68,7 +73,7 @@ async function downloadAndCache(videoUrl: string, target: string) {
     if (source.protocol !== "https:" || !/(^|\.)hdslb\.com$/.test(source.hostname) || source.port || source.username || source.password) {
       throw new Error("B站返回了不受支持的头像地址。");
     }
-    const response = await fetch(source, {
+    const response = await fetchBilibiliHttp(source.href, {
       signal: fetchSignal, redirect: "error",
       headers: { "User-Agent": "Mozilla/5.0 style-library", Referer: "https://www.bilibili.com/" }
     });

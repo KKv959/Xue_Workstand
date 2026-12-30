@@ -9,6 +9,7 @@ import {
   WRITE_COPY_REASONING_EFFORT
 } from "@/lib/ai";
 import { apiError, parseJsonBody } from "@/lib/api-route";
+import { withActiveRequestAdmission } from "@/lib/service-transition";
 import { resolveDraft } from "@/lib/storage";
 import { hasSupportDocumentReference } from "@/lib/support-documents";
 import { extractRewriteSourceMaterial, splitWriterSourceInput } from "@/lib/source-extraction";
@@ -22,7 +23,7 @@ export async function POST(request: Request) {
   try {
     const input = await parseJsonBody(request, writeCopyInputSchema);
 
-    const stream = createNdjsonStream(async (emit, signal) => {
+    const stream = createNdjsonStream(async (emit, signal) => withActiveRequestAdmission(async () => {
       const isRevision = input.action === "revise";
       const separatedSourceInput = splitWriterSourceInput(input.sourceText || "", input.supportDocLinks || "");
       const sourceExtraction = extractRewriteSourceMaterial(separatedSourceInput.sourceText);
@@ -235,7 +236,7 @@ export async function POST(request: Request) {
       const finalResult = resolveWriteBatchOutcome(batch, outcomes);
       emit({ type: "stage", stage: "finalize", message: "正在整理最终结果", progress: 95 });
       emit({ type: "result", data: finalResult });
-    }, { signal: request.signal });
+    }), { signal: request.signal });
 
     return new Response(stream, {
       headers: {

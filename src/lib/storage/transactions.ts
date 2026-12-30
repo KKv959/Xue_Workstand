@@ -15,7 +15,13 @@ type RecoverableLibraryMutationOptions<T> = {
 
 const globalTransactions = globalThis as typeof globalThis & {
   __styleWorkbenchLibraryTransactionQueue?: Promise<unknown>;
+  __styleWorkbenchTrashLastGcAt?: number;
 };
+
+const TRASH_GC_INTERVAL_MS = 10 * 60 * 1000;
+const TRASH_DEFAULT_RETENTION_DAYS = 30;
+const TRASH_DEFAULT_MAX_OPERATIONS = 200;
+const TRASH_DEFAULT_MAX_BYTES = 200 * 1024 * 1024;
 
 function trashRoot() {
   return path.join(libraryRoot(), ".trash");
@@ -111,6 +117,7 @@ async function runRecoverableLibraryMutationUnlocked<T>(
       completedAt: committedAt
     };
     await writeJsonFile(manifestPath(id), manifest);
+    void maybePruneExpiredTrash().catch(() => undefined);
     return { result, operation: manifest };
   } catch (error) {
     try {
@@ -277,6 +284,67 @@ function describeError(error: unknown) {
 
 function isMissingFileError(error: unknown) {
   return Boolean(error && typeof error === "object" && "code" in error && error.code === "ENOENT");
+}
+
+async function maybePruneExpiredTrash() {
+  const now = Date.now();
+  if (now - (globalTransactions.__styleWorkbenchTrashLastGcAt || 0) < TRASH_GC_INTERVAL_MS) return;
+  globalTransactions.__styleWorkbenchTrashLastGcAt = now;
+
+  const root = trashRoot();
+  const entries = (await fs.readdirEntries(root).catch(() => [])).filter((entry) => entry.isDirectory());
+  if (!entries.length) return;
+
+  const retentionMs = Math.max(1, Number.parseInt(process.env.LIBRARY_TRASH_RETENTION_DAYS || "", 10) || TRASH_DEFAULT_RETENTION_DAYS) * 24 * 60 * 60 * 1000;
+  const maxOperations = Math.max(20, Number.parseInt(process.env.LIBRARY_TRASH_MAX_OPERATIONS || "", 10) || TRASH_DEFAULT_MAX_OPERATIONS);
+  const maxBytes = Math.max(20, Number.parseInt(process.env.LIBRARY_TRASH_MAX_MB || "", 10) || (TRASH_DEFAULT_MAX_BYTES / (1024 * 1024))) * 1024 * 1024;
+
+  const inspected = await mapWithConcurrency(entries, 8, async (entry) => {
+    const dir = path.join(root, entry.name);
+    const manifest = await readJsonFile<LibraryTrashOperation>(path.join(dir, "manifest.json")).catch(() => null);
+    const stat = await fs.stat(dir).catch(() => null);
+    const timestamp = manifest?.createdAt ? Date.parse(manifest.createdAt) : (stat?.mtimeMs ?? 0);
+    const size = await directorySizeBytes(dir);
+    return { dir, manifest, timestamp: Number.isFinite(timestamp) ? timestamp : 0, size };
+  });
+
+  inspected.sort((left, right) => right.timestamp - left.timestamp);
+  let retainedCount = 0;
+  let retainedBytes = 0;
+  const removable: string[] = [];
+
+  for (const item of inspected) {
+    const ageMs = now - item.timestamp;
+    const isResolved = item.manifest?.status === "restored" || item.manifest?.status === "rolled_back";
+    const isExpired = ageMs > retentionMs;
+    const exceedsBudget = retainedCount >= maxOperations || retainedBytes + item.size > maxBytes;
+    // 仅清理已恢复/已回滚、超过保留期、或超出预算的最旧条目；始终保护最近 24 小时内的未恢复条目。
+    const protectedRecent = !isResolved && ageMs < 24 * 60 * 60 * 1000;
+    if (!protectedRecent && (isExpired || (exceedsBudget && (isResolved || ageMs > 7 * 24 * 60 * 60 * 1000)))) {
+      removable.push(item.dir);
+    } else {
+      retainedCount += 1;
+      retainedBytes += item.size;
+    }
+  }
+
+  if (!removable.length) return;
+  await mapWithConcurrency(removable, 4, (dir) => fs.rm(dir, { recursive: true, force: true }).catch(() => undefined));
+}
+
+async function directorySizeBytes(dir: string): Promise<number> {
+  const entries = await fs.readdirEntries(dir).catch(() => []);
+  let total = 0;
+  for (const entry of entries) {
+    const target = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      total += await directorySizeBytes(target);
+    } else {
+      const stat = await fs.stat(target).catch(() => null);
+      total += stat?.size ?? 0;
+    }
+  }
+  return total;
 }
 
 async function enqueueLibraryTransaction<T>(run: () => Promise<T>) {

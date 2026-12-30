@@ -1,17 +1,11 @@
-import { z } from "zod";
-import { apiJson, parseJsonBody } from "@/lib/api-route";
-import { generateDraftEngagement } from "@/lib/engagement";
+import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
-const schema = z.object({
-  draftId: z.string().min(1),
-  commentCount: z.number().int().min(1).max(300).default(50),
-  danmakuCount: z.number().int().min(1).max(300).default(50)
-});
-
-export async function POST(request: Request) {
-  return apiJson(async () => generateDraftEngagement(await parseJsonBody(request, schema), { signal: request.signal }), {
-    fallbackMessage: "生成评论和弹幕失败"
-  });
+export async function POST() {
+  return NextResponse.json(
+    { error: "该旧版草稿评论接口已停用，请通过评论生成页面或任务中心 /api/jobs 发起。" },
+    { status: 410 }
+  );
 }

@@ -1,4 +1,5 @@
 import { fetch as undiciFetch, ProxyAgent, type RequestInit as UndiciRequestInit } from "undici";
+import { readLimitedResponseText } from "./public-http-url";
 import { throwIfAborted } from "./utils";
 
 export type ChatWireApi = "responses" | "chat_completions" | "auto";
@@ -315,7 +316,11 @@ export async function postModelRequest(
   };
   const response = await undiciFetch(modelEndpoint(config, pathName), init);
   if (!response.ok) {
-    throw new ModelHttpError(response.status, await response.text(), response.headers.get("content-type"));
+    const errorBody = await readLimitedResponseText(response as unknown as Response, 32 * 1024).catch(async () => {
+      await response.body?.cancel().catch(() => undefined);
+      return "";
+    });
+    throw new ModelHttpError(response.status, errorBody, response.headers.get("content-type"));
   }
   return response;
 }
@@ -520,19 +525,46 @@ export function createSseEventParser() {
   };
 }
 
-const negotiatedChatCompletionsEndpoints = new Set<string>();
+const NEGOTIATED_CHAT_COMPLETIONS_TTL_MS = 15 * 60_000;
+const NEGOTIATED_CHAT_COMPLETIONS_MAX = 64;
+const globalNegotiatedState = globalThis as typeof globalThis & {
+  __negotiatedChatCompletionsEndpoints?: Map<string, number>;
+};
+const negotiatedChatCompletionsEndpoints =
+  globalNegotiatedState.__negotiatedChatCompletionsEndpoints ??= new Map<string, number>();
 
 export function rememberChatCompletionsEndpoint(config: ChatRuntimeConfig) {
-  negotiatedChatCompletionsEndpoints.add(`${config.baseUrl}|${config.responsesUrl}|${config.model}`);
+  const key = `${config.baseUrl}|${config.responsesUrl}|${config.model}`;
+  negotiatedChatCompletionsEndpoints.delete(key);
+  negotiatedChatCompletionsEndpoints.set(key, Date.now() + NEGOTIATED_CHAT_COMPLETIONS_TTL_MS);
+  while (negotiatedChatCompletionsEndpoints.size > NEGOTIATED_CHAT_COMPLETIONS_MAX) {
+    const oldest = negotiatedChatCompletionsEndpoints.keys().next().value;
+    if (!oldest) break;
+    negotiatedChatCompletionsEndpoints.delete(oldest);
+  }
 }
 
 export function prefersNegotiatedChatCompletions(config: ChatRuntimeConfig) {
-  return config.wireApi === "auto" && negotiatedChatCompletionsEndpoints.has(`${config.baseUrl}|${config.responsesUrl}|${config.model}`);
+  if (config.wireApi !== "auto") return false;
+  const key = `${config.baseUrl}|${config.responsesUrl}|${config.model}`;
+  const expiresAt = negotiatedChatCompletionsEndpoints.get(key);
+  if (!expiresAt) return false;
+  if (expiresAt <= Date.now()) {
+    negotiatedChatCompletionsEndpoints.delete(key);
+    return false;
+  }
+  return true;
 }
 
 export function shouldRetryResponsesAsChatCompletions(error: unknown) {
   if (!(error instanceof ModelHttpError)) return false;
+  if (error.status >= 500 || error.status === 401 || error.status === 402 || error.status === 403 || error.status === 429) {
+    return false;
+  }
   const detail = `${error.status} ${error.body}`.toLowerCase();
+  if (/\bmodel_not_found\b|no available channel for model/i.test(detail)) {
+    return false;
+  }
   return (
     error.status === 404 ||
     error.status === 405 ||
@@ -585,16 +617,19 @@ export function classifyModelFailure(error: unknown): {
     causeMessage
   ].join(" ");
 
-  if (/524\b|超时|a timeout occurred|timeout|timed out|AbortError|TimeoutError|aborted|UND_ERR_HEADERS_TIMEOUT/i.test(message)) {
+  if (/\b524\b|超时|a timeout occurred|timeout|timed out|TimeoutError|UND_ERR_HEADERS_TIMEOUT/i.test(message)) {
     return { kind: "timeout", userMessage: "对话模型服务超时", rawMessage: compactErrorMessage(message) };
   }
-  if (/402\b|insufficient[_\s-]*(?:user[_\s-]*)?quota|insufficient[_\s-]*balance|quota[_\s-]*exceeded|billing|payment[_\s-]*required|credit|余额|额度|预扣费|扣费/i.test(message)) {
+  if (originalError instanceof ModelHttpError && originalError.status === 402) {
     return { kind: "quota", userMessage: "对话模型服务额度不足", rawMessage: compactErrorMessage(message) };
   }
-  if (/429\b|rate limit/i.test(message)) {
+  if (/\b402\b|insufficient[_\s-]*(?:user[_\s-]*)?quota|insufficient[_\s-]*balance|quota[_\s-]*exceeded|billing|payment[_\s-]*required|credit|余额|额度|预扣费|扣费/i.test(message)) {
+    return { kind: "quota", userMessage: "对话模型服务额度不足", rawMessage: compactErrorMessage(message) };
+  }
+  if ((originalError instanceof ModelHttpError && originalError.status === 429) || /\b429\b|rate limit/i.test(message)) {
     return { kind: "rate_limit", userMessage: "对话模型服务限流", rawMessage: compactErrorMessage(message) };
   }
-  if (/401\b|403\b|unauthorized|forbidden/i.test(message)) {
+  if ((originalError instanceof ModelHttpError && (originalError.status === 401 || originalError.status === 403)) || /\b401\b|\b403\b|unauthorized|forbidden/i.test(message)) {
     return { kind: "auth", userMessage: "对话模型服务鉴权异常", rawMessage: compactErrorMessage(message) };
   }
   if (/模型连接中断，未收到完成结果|ECONNRESET|ECONNREFUSED|EPIPE|ENOTFOUND|EAI_AGAIN|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|other side closed|fetch failed|SocketError/i.test(message)) {
@@ -609,7 +644,7 @@ export function classifyModelFailure(error: unknown): {
   if (originalError instanceof ModelHttpError && (originalError.status === 400 || originalError.status === 422)) {
     return { kind: "endpoint", userMessage: "对话模型请求参数或模型配置不兼容，请检查节点配置", rawMessage: compactErrorMessage(message) };
   }
-  if (/404\b|405\b|unknown endpoint|not found|unsupported|invalid url|no route|cannot post/i.test(message)) {
+  if ((originalError instanceof ModelHttpError && (originalError.status === 404 || originalError.status === 405)) || /\b404\b|\b405\b|unknown endpoint|not found|unsupported|invalid url|no route|cannot post/i.test(message)) {
     return { kind: "endpoint", userMessage: "对话模型接口地址不兼容", rawMessage: compactErrorMessage(message) };
   }
   if (/无法解析|parse|JSON/i.test(message)) {
@@ -621,8 +656,11 @@ export function classifyModelFailure(error: unknown): {
   if (/上游服务过载|servers are currently overloaded/i.test(message)) {
     return { kind: "server", userMessage: "对话模型上游服务过载，请稍后重试", rawMessage: compactErrorMessage(message) };
   }
-  if (/5\d\d\b|对话模型调用失败：/i.test(message)) {
+  if ((originalError instanceof ModelHttpError && originalError.status >= 500) || /\b5\d\d\b|对话模型调用失败：/i.test(message)) {
     return { kind: "server", userMessage: "对话模型服务暂时异常", rawMessage: compactErrorMessage(message) };
+  }
+  if (/AbortError|aborted/i.test(message)) {
+    return { kind: "timeout", userMessage: "对话模型请求已中断或超时", rawMessage: compactErrorMessage(message) };
   }
   return { kind: "unknown", userMessage: "对话模型暂时不可用", rawMessage: compactErrorMessage(message) };
 }

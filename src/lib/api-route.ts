@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { logPipelineEvent } from "./observability";
+import { logPipelineEvent, sanitizeHostPaths, summarizeError } from "./observability";
 
 type ApiResponseOptions = {
   fallbackMessage: string;
@@ -28,13 +28,14 @@ export async function apiJson<T>(
 
 export function apiError(error: unknown, options: ApiResponseOptions) {
   const status = getApiErrorStatus(error, options);
-  const message = options.formatError?.(error, options.fallbackMessage) ?? formatApiError(error, options.fallbackMessage);
+  const rawMessage = options.formatError?.(error, options.fallbackMessage) ?? formatApiError(error, options.fallbackMessage);
+  const message = sanitizeHostPaths(rawMessage);
   if (status >= 500) {
     logPipelineEvent("api.error", {
       status,
       fallbackMessage: options.fallbackMessage,
       errorName: error instanceof Error ? error.name : typeof error,
-      errorMessage: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300)
+      errorMessage: summarizeError(error instanceof Error ? error.message : String(error))
     });
   }
   return NextResponse.json(
@@ -101,6 +102,7 @@ function hasCustomZodMessage(issue: z.ZodIssue) {
 function getApiErrorStatus(error: unknown, options: ApiResponseOptions) {
   if (error instanceof z.ZodError) return 400;
   if (error instanceof ApiRouteError) return error.status;
+  if (error instanceof Error && error.name === "AbortError") return 499;
   const status = getErrorStatus(error);
   if (status) return status;
   return options.status ?? 500;
@@ -131,15 +133,25 @@ export function hasReverseProxyHeaders(request: Request) {
   return REVERSE_PROXY_HEADERS.some((header) => request.headers.has(header));
 }
 
-// 公网入口没有登录：写入模型授权或系统配置的接口只接受本机同源页面发起的请求。
-export function isLocalSameOriginRequest(request: Request) {
+// 仅允许本机直连（无反代头且 host/url 均为本机回环），适用于诊断和本地服务探测 GET 接口。
+export function isLocalDirectRequest(request: Request) {
   if (hasReverseProxyHeaders(request)) return false;
   try {
     const url = new URL(request.url);
     const host = new URL(`http://${request.headers.get("host") || url.host}`);
-    return request.headers.get("origin") === host.origin &&
-      LOCAL_HOSTNAMES.includes(host.hostname) &&
-      LOCAL_HOSTNAMES.includes(url.hostname);
+    return LOCAL_HOSTNAMES.includes(host.hostname) && LOCAL_HOSTNAMES.includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+// 公网入口没有登录：写入模型授权或系统配置的接口只接受本机同源页面发起的请求。
+export function isLocalSameOriginRequest(request: Request) {
+  if (!isLocalDirectRequest(request)) return false;
+  try {
+    const url = new URL(request.url);
+    const host = new URL(`http://${request.headers.get("host") || url.host}`);
+    return request.headers.get("origin") === host.origin;
   } catch {
     return false;
   }
